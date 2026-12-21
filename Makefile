@@ -1,0 +1,141 @@
+# M0/M1 build: UEFI loader + x86_64 kernel (ELF)
+# Toolchain: clang/lld (host). Run requires qemu-system-x86_64 + OVMF (not bundled).
+
+CLANG ?= clang
+CLANGXX ?= clang++
+LDLLD ?= ld.lld
+OBJCOPY ?= objcopy
+
+BUILD := build
+KERNEL := $(BUILD)/kernel.elf
+LOADER := $(BUILD)/BOOTX64.EFI
+IMG := $(BUILD)/os.img
+
+CFLAGS_COMMON := -Wall -Wextra -Werror -std=c11 -O2 -g \
+	-ffreestanding -fno-stack-protector -fno-pic -fno-omit-frame-pointer \
+	-mno-red-zone -mno-mmx -mno-sse -mno-sse2 -mcmodel=kernel
+
+KERNEL_CFLAGS := $(CFLAGS_COMMON) -target x86_64-unknown-none-elf \
+	-Isrc/kernel/include -Isrc/kernel/arch/x86_64/include \
+	-DKERNEL
+
+LOADER_CFLAGS := -Wall -Wextra -Werror -std=c11 -O2 -g \
+	-target x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone \
+	-fno-stack-protector -Isrc/boot -Isrc/kernel/include
+
+KERNEL_SRCS := \
+	src/kernel/arch/x86_64/entry.S \
+	src/kernel/arch/x86_64/context.S \
+	src/kernel/arch/x86_64/cpu.c \
+	src/kernel/arch/x86_64/idt.c \
+	src/kernel/arch/x86_64/isr.S \
+	src/kernel/arch/x86_64/panic.c \
+	src/kernel/arch/x86_64/serial.c \
+	src/kernel/arch/x86_64/acpi.c \
+	src/kernel/arch/x86_64/lapic.c \
+	src/kernel/arch/x86_64/ioapic.c \
+	src/kernel/arch/x86_64/smp.c \
+	src/kernel/arch/x86_64/syscall.c \
+	src/kernel/arch/x86_64/syscall_entry.S \
+	src/kernel/arch/x86_64/syscall_dispatch.c \
+	src/kernel/arch/x86_64/usermode.S \
+	src/kernel/arch/x86_64/ap_trampoline.S \
+	src/kernel/exec/elf.c \
+	src/kernel/mm/pmm.c \
+	src/kernel/mm/vmm.c \
+	src/kernel/mm/heap.c \
+	src/kernel/mm/slab.c \
+	src/kernel/proc/sched.c \
+	src/kernel/proc/sync.c \
+	src/kernel/lib/string.c \
+	src/kernel/kmain.c
+
+BOOT_SRCS := src/boot/efi_main.c src/boot/jump_to_kernel.S
+
+KERNEL_OBJS := $(patsubst src/%,$(BUILD)/obj/%.o,$(KERNEL_SRCS))
+BOOT_OBJS := $(patsubst src/%,$(BUILD)/obj/%.o,$(BOOT_SRCS))
+
+# Optional embedded Objective-C++ /init ELF for the M2 usermode smoke.
+WITH_USER_INIT ?= 0
+KERNEL_CONFIG := $(BUILD)/.config-user-init-$(WITH_USER_INIT)
+ifeq ($(WITH_USER_INIT),1)
+INIT_OBJ := $(BUILD)/initramfs.o
+KERNEL_LINK_OBJS := $(KERNEL_OBJS) $(INIT_OBJ)
+else
+KERNEL_LINK_OBJS := $(KERNEL_OBJS)
+endif
+
+.PHONY: all clean dirs kernel kernel-user user loader image image-user run
+
+all: kernel loader
+
+dirs:
+	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc
+
+$(BUILD)/obj/kernel/arch/x86_64/%.S.o: src/kernel/arch/x86_64/%.S | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/arch/x86_64/%.c.o: src/kernel/arch/x86_64/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/mm/%.c.o: src/kernel/mm/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/lib/%.c.o: src/kernel/lib/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/proc/%.c.o: src/kernel/proc/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/%.c.o: src/kernel/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/boot/%.c.o: src/boot/%.c | dirs
+	$(CLANG) $(LOADER_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/boot/%.S.o: src/boot/%.S | dirs
+	$(CLANG) $(LOADER_CFLAGS) -c $< -o $@
+
+kernel: $(KERNEL)
+
+$(KERNEL_CONFIG): | dirs
+	@rm -f $(BUILD)/.config-user-init-*
+	@touch $@
+
+$(KERNEL): $(KERNEL_LINK_OBJS) $(KERNEL_CONFIG) src/kernel/arch/x86_64/linker.ld | dirs
+	$(LDLLD) -nostdlib -static -T src/kernel/arch/x86_64/linker.ld -o $@ $(KERNEL_LINK_OBJS)
+	@printf 'KERNEL %s\n' '$@'
+
+loader: $(LOADER)
+
+$(LOADER): $(BOOT_OBJS) | dirs
+	$(LDLLD) -flavor link -subsystem:efi_application -entry:efi_main -out:$@ $(BOOT_OBJS)
+	@printf 'LOADER %s\n' '$@'
+
+user:
+	$(MAKE) -C user
+
+kernel-user:
+	$(MAKE) WITH_USER_INIT=1 kernel
+
+image-user:
+	$(MAKE) WITH_USER_INIT=1 image
+
+$(BUILD)/user/init.elf:
+	$(MAKE) -C user
+
+$(BUILD)/initramfs.o: $(BUILD)/user/init.elf | dirs
+	$(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 $< $@
+
+image: all
+	@./scripts/make_image.sh $(LOADER) $(KERNEL) $(IMG)
+	@printf 'IMAGE %s\n' '$(IMG)'
+
+run: image
+	@./scripts/run_qemu.sh $(IMG)
+
+clean:
+	rm -rf $(BUILD)
+
+print-%:
+	@echo '$($*)'

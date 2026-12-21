@@ -129,4 +129,6 @@ M2 embedded-init path (`make image-user`):
 
 ## License / provenance
 
-This repository does not currently declare a top-level license file. The `xnu/` directory is a separate upstream reference checkout and remains under its own APSL 2.0 license (`xnu/APPLE_LICENSE`).
+This repository is licensed under the **MIT NON-AI License** (`LICENSE`, Copyright (c) 2026 alex5ad), adapted from the MIT license with explicit restrictions against AI/ML training, dataset inclusion, and AI-system reuse/monetization without written permission. This is a source-available restriction and is **not** an OSI-approved “open source” license.
+
+The `xnu/` directory, when present locally, is a separate upstream reference checkout and remains under its own APSL 2.0 license (`xnu/APPLE_LICENSE`).

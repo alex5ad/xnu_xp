@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make python3 nasm
+
+      - name: Create CI AI certificate
+        run: |
+          cat > AI_CHANGE_CERTIFICATE.txt <<'EOF'
+          AI CHANGE CERTIFICATE
+          Status: ACTIVE
+          Scope: CI automation
+          EOF
+
+      - name: M0/M1 static checks
+        run: ./scripts/ci-m1.sh
+
+      - name: User build
+        run: make user
+
+      - name: Kernel with embedded init
+        run: make kernel-user

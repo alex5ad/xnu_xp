@@ -4,6 +4,9 @@
 # Local reference checkouts (kept out of this repo)
 /xnu/
 
+# Local AI authorization certificate (do not commit)
+/AI_CHANGE_CERTIFICATE.txt
+
 # Common editor/OS noise
 .DS_Store
 *.swp

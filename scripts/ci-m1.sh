@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+./scripts/check_ai_certificate.sh
 ./scripts/ci-m0.sh
 make image
 

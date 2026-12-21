@@ -65,9 +65,15 @@ else
 KERNEL_LINK_OBJS := $(KERNEL_OBJS)
 endif
 
-.PHONY: all clean dirs kernel kernel-user user loader image image-user run
+.PHONY: all clean dirs cert hooks kernel kernel-user user loader image image-user run
 
-all: kernel loader
+all: cert kernel loader
+
+cert:
+	@./scripts/check_ai_certificate.sh
+
+hooks:
+	@./scripts/setup-git-hooks.sh
 
 dirs:
 	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc
@@ -102,23 +108,21 @@ $(KERNEL_CONFIG): | dirs
 	@rm -f $(BUILD)/.config-user-init-*
 	@touch $@
 
-$(KERNEL): $(KERNEL_LINK_OBJS) $(KERNEL_CONFIG) src/kernel/arch/x86_64/linker.ld | dirs
+$(KERNEL): cert $(KERNEL_LINK_OBJS) $(KERNEL_CONFIG) src/kernel/arch/x86_64/linker.ld | dirs
 	$(LDLLD) -nostdlib -static -T src/kernel/arch/x86_64/linker.ld -o $@ $(KERNEL_LINK_OBJS)
 	@printf 'KERNEL %s\n' '$@'
 
-loader: $(LOADER)
-
-$(LOADER): $(BOOT_OBJS) | dirs
+$(LOADER): cert $(BOOT_OBJS) | dirs
 	$(LDLLD) -flavor link -subsystem:efi_application -entry:efi_main -out:$@ $(BOOT_OBJS)
 	@printf 'LOADER %s\n' '$@'
 
 user:
 	$(MAKE) -C user
 
-kernel-user:
+kernel-user: cert
 	$(MAKE) WITH_USER_INIT=1 kernel
 
-image-user:
+image-user: cert
 	$(MAKE) WITH_USER_INIT=1 image
 
 $(BUILD)/user/init.elf:

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+./scripts/check_ai_certificate.sh
 make clean
 make -j4
 echo "== M0 build OK =="

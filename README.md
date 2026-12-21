@@ -40,6 +40,19 @@ xnu/                      local XNU reference checkout (audit only)
 
 The image builder has a pure-Python FAT32 fallback, so `mkfs.fat`/`mtools` are optional.
 
+## Local setup / AI certificate gate
+
+This repo requires a local, gitignored AI-change certificate before builds/commits.
+
+After cloning, run once:
+
+```sh
+./scripts/setup-git-hooks.sh
+```
+
+Ensure `AI_CHANGE_CERTIFICATE.txt` exists in the repo root and contains `Status: ACTIVE`.
+`make` targets and the pre-commit hook run `scripts/check_ai_certificate.sh` and will fail if the certificate is missing/inactive. See `CONTRIBUTING.md`.
+
 ## Build
 
 ```sh

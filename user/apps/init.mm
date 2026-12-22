@@ -150,9 +150,23 @@ public:
 
 static int file_exists(const char *path){ long fd=syscall3(SYS_open,(long)path,O_RDONLY,0); if(fd>=0){ syscall1(SYS_close,fd); return 1; } return 0; }
 
+extern "C" void __sig_restorer(void);
+__asm__(
+    ".global __sig_restorer\n"
+    "__sig_restorer:\n"
+    "    mov $15, %rax\n" /* SYS_rt_sigreturn */
+    "    syscall\n"
+);
+
 static void install_handlers(){
-    /* Signal handlers wired structurally; full SA_RESTORER setup is TODO.
-     * Avoid installing unsafe handlers without restorer. */
+    struct sigaction64 sa;
+    sa.sa_handler=(unsigned long)(void*)sighandler;
+    sa.sa_flags=0x04000000UL; /* SA_RESTORER */
+    sa.sa_restorer=(unsigned long)(void*)__sig_restorer;
+    sa.sa_mask=0;
+    syscall4(SYS_rt_sigaction, SIGHUP, (long)&sa, 0, 8);
+    syscall4(SYS_rt_sigaction, SIGTERM, (long)&sa, 0, 8);
+    syscall4(SYS_rt_sigaction, SIGCHLD, (long)&sa, 0, 8);
 }
 
 static void parse_init_rc(ServiceManager &sm){

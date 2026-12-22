@@ -16,14 +16,33 @@ void *memcpy(void *d, const void *s, size_t n){ unsigned char *p=d; const unsign
 void *memmove(void *d, const void *s, size_t n){ unsigned char *p=d; const unsigned char *q=s; if(p<q){ for(size_t i=0;i<n;i++) p[i]=q[i]; } else if(p>q){ for(size_t i=n;i>0;i--) p[i-1]=q[i-1]; } return d; }
 void *memset(void *d, int c, size_t n){ unsigned char *p=d; for(size_t i=0;i<n;i++) p[i]=(unsigned char)c; return d; }
 
-static char env_store[16][128];
+static char env_store[32][128];
 static int env_count = 0;
+static char **g_envp = 0;
+
+void __libc_init(int argc, char **argv, char **envp) {
+    (void)argc; (void)argv;
+    g_envp = envp;
+    env_count = 0;
+    if(envp){
+        for(int i=0; envp[i] && i<32; i++){
+            size_t j=0; while(envp[i][j] && j<127){ env_store[i][j]=envp[i][j]; j++; }
+            env_store[i][j]=0; env_count++;
+        }
+    }
+}
+
 
 char *getenv(const char *name){
     if(!name) return NULL;
     size_t n=strlen(name);
     for(int i=0;i<env_count;i++){
         if(strncmp(env_store[i], name, n)==0 && env_store[i][n]=='=') return env_store[i]+n+1;
+    }
+    if(g_envp){
+        for(int i=0; g_envp[i]; i++){
+            if(strncmp(g_envp[i], name, n)==0 && g_envp[i][n]=='=') return g_envp[i]+n+1;
+        }
     }
     return NULL;
 }

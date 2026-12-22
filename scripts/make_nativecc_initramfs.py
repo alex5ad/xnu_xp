@@ -24,7 +24,7 @@ base = [
  ('/bin/touch','build/user/touch.elf'),('/bin/pwd','build/user/pwd.elf'),
  ('/bin/uname','build/user/uname.elf'),('/bin/true','build/user/true.elf'),
  ('/bin/false','build/user/false.elf'),('/bin/fbinfo','build/user/fbinfo.elf'),
- ('/bin/fbtest','build/user/fbtest.elf'),('/bin/musl_test','build/user/musl_test.elf'),
+ ('/bin/fbtest','build/user/fbtest.elf'),('/bin/cc','build/user/cc.elf'),('/bin/c++','build/user/cxx.elf'),('/bin/musl_test','build/user/musl_test.elf'),
  ('/etc/hello.txt','user/data/hello.txt'),
 ]
 for n,p in base:

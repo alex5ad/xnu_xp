@@ -124,9 +124,76 @@ static int run_external(int argc, char **argv) {
     return 0;
 }
 
+static int run_cmd(int argc, char **argv) {
+    if (argc == 0) return 0;
+    if (eq(argv[0], "exit") || eq(argv[0], "quit")) { syscall1(SYS_exit,0); return 0; }
+    if (eq(argv[0], "help")) {
+        out("commands: help echo pwd cd ls cat uname exit\n");
+        out("external: /path/to/program or /bin/NAME ; and > redir supported\n");
+        return 0;
+    }
+    if (eq(argv[0], "echo")) {
+        for (int i = 1; i < argc; i++) { if (i > 1) out(" "); out(argv[i]); }
+        out("\n"); return 0;
+    }
+    if (eq(argv[0], "pwd")) {
+        char cwd[128]; long n = syscall2(SYS_getcwd, (long)cwd, (long)sizeof(cwd));
+        if (n > 0) { cwd[n - 1] = 0; out(cwd); } out("\n"); return 0;
+    }
+    if (eq(argv[0], "cd")) {
+        const char *dest = argc >= 2 ? argv[1] : "/";
+        if (syscall1(SYS_chdir, (long)dest) != 0) { out("cd: cannot cd to "); out(dest); out("\n"); return 1; }
+        return 0;
+    }
+    if (eq(argv[0], "cat")) return builtin_cat(argc, argv);
+    if (eq(argv[0], "ls")) return builtin_ls(argc, argv);
+    if (eq(argv[0], "uname")) {
+        char uts[390]; if (syscall1(63, (long)uts) == 0) { out(uts); out(" "); out(uts+130); out(" "); out(uts+260); out("\n"); }
+        return 0;
+    }
+    return run_external(argc, argv);
+}
+
+static int run_segment(char *seg) {
+    char *argv[16]; int argc = 0;
+    char *redir = 0; int append = 0;
+    char *p = seg;
+    while (*p && argc < 15) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (*p == '>') {
+            append = (*(p+1) == '>'); p += append ? 2 : 1;
+            while (*p == ' ' || *p == '\t') p++;
+            redir = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != ';') p++;
+            if (*p) *p++ = 0;
+            continue;
+        }
+        argv[argc++] = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '>' ) p++;
+        if (*p == '>') { /* handled next loop */ }
+        else if (*p) *p++ = 0;
+    }
+    argv[argc] = 0;
+    if (argc == 0) return 0;
+
+    int saved = -1;
+    if (redir) {
+        int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
+        long fd = open(redir, flags, 0644);
+        if (fd < 0) { out("sh: cannot open "); out(redir); out("\n"); return 1; }
+        saved = (int)syscall1(SYS_dup, 1);
+        syscall2(SYS_dup2, fd, 1);
+        close((int)fd);
+    }
+    int rc = run_cmd(argc, argv);
+    if (redir && saved >= 0) { syscall2(SYS_dup2, saved, 1); close(saved); }
+    return rc;
+}
+
 int main(void) {
     out("[sh] xnu-xp shell (type 'help')\n");
-    static char line[128];
+    static char line[256];
     for (;;) {
         char cwd[128];
         long cn = syscall2(SYS_getcwd, (long)cwd, (long)sizeof(cwd));
@@ -134,58 +201,15 @@ int main(void) {
         else out("xnu-sh$ ");
         long len = read_line(line, sizeof(line));
         if (len < 0) return 0; /* EOF */
-        /* Tokenize in place on spaces/tabs. */
-        char *argv[10];
-        int argc = 0;
+        /* split by ; */
         char *p = line;
-        while (*p && argc < 9) {
-            while (*p == ' ' || *p == '\t') p++;
-            if (!*p) break;
-            argv[argc++] = p;
-            while (*p && *p != ' ' && *p != '\t') p++;
-            if (*p) *p++ = 0;
-        }
-        argv[argc] = (char *)0;
-        if (argc == 0) continue;
-
-        if (eq(argv[0], "exit") || eq(argv[0], "quit")) return 0;
-        if (eq(argv[0], "help")) {
-            out("commands: help echo pwd cd ls cat uname exit\n");
-            out("external: /path/to/program or /bin/NAME\n");
-        } else if (eq(argv[0], "echo")) {
-            for (int i = 1; i < argc; i++) {
-                if (i > 1) out(" ");
-                out(argv[i]);
-            }
-            out("\n");
-        } else if (eq(argv[0], "pwd")) {
-            char cwd[128];
-            long n = syscall2(SYS_getcwd, (long)cwd, (long)sizeof(cwd));
-            if (n > 0) { cwd[n - 1] = 0; out(cwd); }
-            out("\n");
-        } else if (eq(argv[0], "cd")) {
-            const char *dest = argc >= 2 ? argv[1] : "/";
-            if (syscall1(SYS_chdir, (long)dest) != 0) {
-                out("cd: cannot cd to ");
-                out(dest);
-                out("\n");
-            }
-        } else if (eq(argv[0], "cat")) {
-            (void)builtin_cat(argc, argv);
-        } else if (eq(argv[0], "ls")) {
-            (void)builtin_ls(argc, argv);
-        } else if (eq(argv[0], "uname")) {
-            char uts[390];
-            if (syscall1(63 /* SYS_uname */, (long)uts) == 0) {
-                out(uts);          /* sysname */
-                out(" ");
-                out(uts + 130);    /* release */
-                out(" ");
-                out(uts + 260);    /* machine */
-                out("\n");
-            }
-        } else {
-            (void)run_external(argc, argv);
+        while (*p) {
+            char *seg = p;
+            while (*p && *p != ';') p++;
+            if (*p == ';') *p++ = 0;
+            /* trim leading spaces */
+            while (*seg == ' ' || *seg == '\t') seg++;
+            if (*seg) run_segment(seg);
         }
     }
 }

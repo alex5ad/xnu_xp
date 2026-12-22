@@ -69,9 +69,11 @@ TRUE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o 
 FALSE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/false.o
 FBINFO_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/fbinfo.o
 FBTEST_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/fbtest.o
+CCWRAP_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/cc.o
+CXXWRAP_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/cxx.o
 
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf $(BUILD)/fbinfo.elf $(BUILD)/fbtest.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf $(BUILD)/fbinfo.elf $(BUILD)/fbtest.elf $(BUILD)/cc.elf $(BUILD)/cxx.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -136,6 +138,12 @@ $(BUILD)/apps/fbinfo.o: apps/fbinfo.c | dirs
 $(BUILD)/apps/fbtest.o: apps/fbtest.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/apps/cc.o: apps/cc.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/cxx.o: apps/cxx.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
 
@@ -186,6 +194,12 @@ $(BUILD)/fbinfo.elf: $(FBINFO_OBJS) user.ld | dirs
 
 $(BUILD)/fbtest.elf: $(FBTEST_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(FBTEST_OBJS)
+
+$(BUILD)/cc.elf: $(CCWRAP_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(CCWRAP_OBJS)
+
+$(BUILD)/cxx.elf: $(CXXWRAP_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(CXXWRAP_OBJS)
 
 clean:
 	rm -rf $(BUILD)

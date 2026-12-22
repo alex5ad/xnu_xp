@@ -673,7 +673,8 @@ void fatfs_mount_init(void) {
         return;
     }
     /* Partition discovery: GPT at LBA1, else MBR at LBA0, else superfloppy. */
-    uint64_t part_lba = 0;
+    uint64_t parts[8]; int nparts = 0;
+    for (int i=0;i<8;i++) parts[i]=0;
     unsigned char lba1[512];
     if (fm->blk.read(&fm->blk, 1, 1, lba1) == 0 &&
         lba1[0] == 'E' && lba1[1] == 'F' && lba1[2] == 'I' && lba1[3] == ' ' &&
@@ -711,46 +712,57 @@ void fatfs_mount_init(void) {
                 serial_putc(ch < 128 ? (char)ch : '?');
             }
             serial_write("\n");
-            if (part_lba == 0) part_lba = first;
+            if (nparts < 8) parts[nparts++] = first;
         }
-    } else if (mbr_find_fat32(fm, &part_lba)) {
-        serial_write("[mbr] selected partition lba=");
-        serial_write_dec64(part_lba);
-        serial_write("\n");
     } else {
-        serial_write("[gpt] no GPT/MBR partition; assuming superfloppy FAT32 at LBA0\n");
-    }
-    if (!fat_parse_bpb(fm, part_lba)) {
-        serial_write("[fat32] no valid FAT32 BPB; trying ext2/3/4...\n");
-        if (ext4_probe_and_mount(&fm->blk, part_lba) == 0) {
-            serial_write("[fs] ext2/3/4 mounted at /mnt\n");
-            kfree(fm);
-            return;
+        uint64_t p0 = 0;
+        if (mbr_find_fat32(fm, &p0)) {
+            serial_write("[mbr] selected partition lba=");
+            serial_write_dec64(p0);
+            serial_write("\n");
+            parts[nparts++] = p0;
+        } else {
+            serial_write("[gpt] no GPT/MBR partition; assuming superfloppy FAT32 at LBA0\n");
+            parts[nparts++] = 0;
         }
+    }
+
+    /* Try FAT32 on candidate partitions; then try ext2/3/4 on others. */
+    int fat_mounted = 0; uint64_t fat_lba = 0;
+    for (int i = 0; i < nparts; i++) {
+        if (fat_parse_bpb(fm, parts[i])) {
+            unsigned char fsec[512]; int fsck_ok = 1;
+            if (fat_read_sector(fm, fm->fat_start, fsec) != 0) fsck_ok = 0;
+            else {
+                uint32_t e0 = rd32(fsec + 0) & 0x0FFFFFFFu;
+                uint32_t e1 = rd32(fsec + 4) & 0x0FFFFFFFu;
+                if ((e0 & 0x0FFFFFF8u) != 0x0FFFFFF8u) fsck_ok = 0;
+                if ((e1 & 0x0FFFFFF8u) != 0x0FFFFFF8u) fsck_ok = 0;
+            }
+            serial_write(fsck_ok ? "[fat32] fsck: clean\n" : "[fat32] fsck: warning\n");
+            struct mount *m = vfs_register_mount("/fat", &fat_mount_ops, NULL, fm, 0 /* rw */);
+            if (!m) { kfree(fm); return; }
+            serial_write("[fat32] mounted /fat (rw) part_lba=");
+            serial_write_dec64(parts[i]);
+            serial_write(" spc=");
+            serial_write_dec64(fm->sectors_per_cluster);
+            serial_write(" root_cluster=");
+            serial_write_dec64(fm->root_cluster);
+            serial_write("\n");
+            fat_mounted = 1; fat_lba = parts[i]; break;
+        }
+    }
+    /* Try ext2/3/4 on a different partition (or same if FAT not mounted). */
+    for (int i = 0; i < nparts; i++) {
+        if (fat_mounted && parts[i] == fat_lba) continue;
+        if (ext4_probe_and_mount(&fm->blk, parts[i]) == 0) {
+            serial_write("[fs] ext2/3/4 mounted at /mnt\n");
+            return; /* keep fm/blk alive */
+        }
+    }
+    if (!fat_mounted) {
         serial_write("[fat32] no supported filesystem mounted\n");
         kfree(fm);
         return;
     }
-    /* Minimal fsck: BPB sane (checked), FAT signatures present. */
-    {
-        unsigned char fsec[512];
-        int fsck_ok = 1;
-        if (fat_read_sector(fm, fm->fat_start, fsec) != 0) fsck_ok = 0;
-        else {
-            uint32_t e0 = rd32(fsec + 0) & 0x0FFFFFFFu;
-            uint32_t e1 = rd32(fsec + 4) & 0x0FFFFFFFu;
-            if ((e0 & 0x0FFFFFF8u) != 0x0FFFFFF8u) fsck_ok = 0;
-            if ((e1 & 0x0FFFFFF8u) != 0x0FFFFFF8u) fsck_ok = 0;
-        }
-        serial_write(fsck_ok ? "[fat32] fsck: clean\n" : "[fat32] fsck: warning\n");
-    }
-    struct mount *m = vfs_register_mount("/fat", &fat_mount_ops, NULL, fm, 0 /* rw: FAT32 driver supports writes */);
-    if (!m) { kfree(fm); return; }
-    serial_write("[fat32] mounted /fat (rw) part_lba=");
-    serial_write_dec64(part_lba);
-    serial_write(" spc=");
-    serial_write_dec64(fm->sectors_per_cluster);
-    serial_write(" root_cluster=");
-    serial_write_dec64(fm->root_cluster);
-    serial_write("\n");
 }

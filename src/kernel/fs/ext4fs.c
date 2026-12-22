@@ -64,26 +64,53 @@ static int read_inode(struct ext4_mount *m, uint32_t ino, unsigned char *out){
     return 0;
 }
 
-/* very small extent walker: supports depth 0 leaf extents only */
-static int ext4_map_block(struct ext4_mount *m, const unsigned char *inode, uint32_t lblock, uint64_t *out_phys){
-    (void)m;
+/* extent walker (depth 0) or classic ext2 block map */
+static int ext4_map_block(struct ext4_mount *m, const unsigned char *inode, uint32_t lblock, uint64_t *out_phys, unsigned char *scratch, unsigned char *scratch2){
     const unsigned char *eh = inode + 40; /* i_block */
     uint16_t magic = rd16(eh+0);
-    uint16_t entries = rd16(eh+2);
     uint16_t depth = rd16(eh+6);
-    if(magic != 0xF30A) return -EINVAL;
-    if(depth != 0) return -EINVAL; /* only leaf for now */
-    const unsigned char *ex = eh + 12;
-    for(uint16_t i=0;i<entries;i++){
-        uint32_t ee_block = rd32(ex + i*12 + 0);
-        uint16_t ee_len = rd16(ex + i*12 + 4);
-        uint16_t ee_start_hi = rd16(ex + i*12 + 6);
-        uint32_t ee_start_lo = rd32(ex + i*12 + 8);
-        if(ee_len > 32768) ee_len = (uint16_t)(ee_len - 32768); /* unwritten */
-        uint64_t start = ((uint64_t)ee_start_hi << 32) | ee_start_lo;
-        if(lblock >= ee_block && lblock < ee_block + ee_len){ *out_phys = start + (lblock - ee_block); return 0; }
+    if(magic == 0xF30A) {
+        uint16_t entries = rd16(eh+2);
+        if(depth != 0) return -EINVAL; /* only leaf for now */
+        const unsigned char *ex = eh + 12;
+        for(uint16_t i=0;i<entries;i++){
+            uint32_t ee_block = rd32(ex + i*12 + 0);
+            uint16_t ee_len = rd16(ex + i*12 + 4);
+            uint16_t ee_start_hi = rd16(ex + i*12 + 6);
+            uint32_t ee_start_lo = rd32(ex + i*12 + 8);
+            if(ee_len > 32768) ee_len = (uint16_t)(ee_len - 32768); /* unwritten */
+            uint64_t start = ((uint64_t)ee_start_hi << 32) | ee_start_lo;
+            if(lblock >= ee_block && lblock < ee_block + ee_len){ *out_phys = start + (lblock - ee_block); return 0; }
+        }
+        return -ENOENT;
     }
-    return -ENOENT;
+    /* classic ext2 block map: 12 direct + single + double indirect */
+    uint32_t ptrs_per_block = m->block_size / 4;
+    if (lblock < 12) {
+        uint32_t b = rd32(inode + 40 + lblock*4);
+        if (!b) return -ENOENT;
+        *out_phys = b; return 0;
+    }
+    lblock -= 12;
+    if (lblock < ptrs_per_block) {
+        uint32_t ind = rd32(inode + 40 + 12*4);
+        if (!ind) return -ENOENT;
+        if (read_block(m, ind, scratch)!=0) return -EIO;
+        uint32_t b = rd32(scratch + lblock*4);
+        if(!b) return -ENOENT; *out_phys=b; return 0;
+    }
+    lblock -= ptrs_per_block;
+    if (lblock < ptrs_per_block * ptrs_per_block) {
+        uint32_t dind = rd32(inode + 40 + 13*4);
+        if (!dind) return -ENOENT;
+        if (read_block(m, dind, scratch)!=0) return -EIO;
+        uint32_t ind = rd32(scratch + (lblock/ptrs_per_block)*4);
+        if (!ind) return -ENOENT;
+        if (read_block(m, ind, scratch2)!=0) return -EIO;
+        uint32_t b = rd32(scratch2 + (lblock%ptrs_per_block)*4);
+        if(!b) return -ENOENT; *out_phys=b; return 0;
+    }
+    return -EINVAL;
 }
 
 static int ext4_read_file(struct ext4_mount *m, const unsigned char *inode, uint64_t pos, void *buf, size_t len, size_t *out){
@@ -91,20 +118,22 @@ static int ext4_read_file(struct ext4_mount *m, const unsigned char *inode, uint
     if(pos >= size){ *out=0; return 0; }
     if(len > size - pos) len = (size_t)(size-pos);
     unsigned char *blk = (unsigned char*)kmalloc(m->block_size);
-    if(!blk) return -ENOMEM;
+    unsigned char *scratch = (unsigned char*)kmalloc(m->block_size);
+    unsigned char *scratch2 = (unsigned char*)kmalloc(m->block_size);
+    if(!blk || !scratch || !scratch2){ if(blk) kfree(blk); if(scratch) kfree(scratch); if(scratch2) kfree(scratch2); return -ENOMEM; }
     size_t done=0;
     while(len>0){
         uint32_t lblock = (uint32_t)(pos / m->block_size);
         uint32_t off = (uint32_t)(pos % m->block_size);
         uint64_t phys=0;
-        int rc = ext4_map_block(m, inode, lblock, &phys);
+        int rc = ext4_map_block(m, inode, lblock, &phys, scratch, scratch2);
         if(rc!=0){ break; }
-        if(read_block(m, phys, blk)!=0){ kfree(blk); return -EIO; }
+        if(read_block(m, phys, blk)!=0){ kfree(blk); kfree(scratch); kfree(scratch2); return -EIO; }
         size_t n = m->block_size - off; if(n>len) n=len;
         memcpy((unsigned char*)buf+done, blk+off, n);
         done+=n; pos+=n; len-=n;
     }
-    kfree(blk); *out=done; return 0;
+    kfree(blk); kfree(scratch); kfree(scratch2); *out=done; return 0;
 }
 
 struct ext4_find_ctx { const char *want; uint32_t ino; int found; };
@@ -118,12 +147,14 @@ static int ext4_dir_cb(void *ctx, const char *name, uint64_t ino, uint8_t type){
 static int ext4_readdir(struct ext4_mount *m, const unsigned char *inode, vfs_dentry_cb cb, void *ctx){
     uint64_t size = rd32(inode+4) | ((uint64_t)rd32(inode+108) << 32);
     unsigned char *blk=(unsigned char*)kmalloc(m->block_size);
-    if(!blk) return -ENOMEM;
+    unsigned char *scratch=(unsigned char*)kmalloc(m->block_size);
+    unsigned char *scratch2=(unsigned char*)kmalloc(m->block_size);
+    if(!blk||!scratch||!scratch2){ if(blk)kfree(blk); if(scratch)kfree(scratch); if(scratch2)kfree(scratch2); return -ENOMEM; }
     uint64_t pos=0;
     while(pos < size){
         uint32_t lblock=(uint32_t)(pos/m->block_size);
-        uint64_t phys=0; if(ext4_map_block(m,inode,lblock,&phys)!=0) break;
-        if(read_block(m,phys,blk)!=0){ kfree(blk); return -EIO; }
+        uint64_t phys=0; if(ext4_map_block(m,inode,lblock,&phys,scratch,scratch2)!=0) break;
+        if(read_block(m,phys,blk)!=0){ kfree(blk); kfree(scratch); kfree(scratch2); return -EIO; }
         uint32_t off=0;
         while(off + 8 <= m->block_size && pos+off < size){
             unsigned char *de = blk+off;

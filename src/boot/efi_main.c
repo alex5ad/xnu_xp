@@ -118,6 +118,39 @@ static EFI_GUID gEfiSimpleFileSystemProtocolGuid = {0x964e5b22,0x6459,0x11d2,{0x
 static EFI_GUID gEfiFileInfoGuid = {0x09576e92,0x6d3f,0x11d2,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
 static EFI_GUID gEfiAcpi20TableGuid = {0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0x00,0x80,0xc7,0x3c,0x88,0x81}};
 
+/* Graphics Output Protocol (GOP) */
+static EFI_GUID gEfiGraphicsOutputProtocolGuid = {0x9042a9de,0x23dc,0x4a38,{0x96,0xfb,0x7a,0xde,0xd0,0x80,0x51,0x6a}};
+
+typedef struct {
+    uint32_t RedMask; uint32_t GreenMask; uint32_t BlueMask; uint32_t ReservedMask;
+} EFI_PIXEL_BITMASK;
+
+typedef struct {
+    uint32_t Version;
+    uint32_t HorizontalResolution;
+    uint32_t VerticalResolution;
+    int PixelFormat;
+    EFI_PIXEL_BITMASK PixelInformation;
+    uint32_t PixelsPerScanLine;
+} EFI_GRAPHICS_OUTPUT_MODE_INFORMATION;
+
+typedef struct {
+    uint32_t MaxMode;
+    uint32_t Mode;
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info;
+    UINTN SizeOfInfo;
+    EFI_PHYSICAL_ADDRESS FrameBufferBase;
+    UINTN FrameBufferSize;
+} EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
+
+typedef struct EFI_GRAPHICS_OUTPUT_PROTOCOL EFI_GRAPHICS_OUTPUT_PROTOCOL;
+struct EFI_GRAPHICS_OUTPUT_PROTOCOL {
+    EFI_STATUS (*QueryMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *, uint32_t, UINTN *, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **);
+    EFI_STATUS (*SetMode)(EFI_GRAPHICS_OUTPUT_PROTOCOL *, uint32_t);
+    void *Blt;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
+};
+
 /* ELF64 */
 #define EI_NIDENT 16
 #define PT_LOAD 1
@@ -346,6 +379,20 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     bi->kernel_phys_base = (uint64_t)kphys;
     bi->kernel_virt_base = kvirt;
     bi->kernel_size = ksize;
+
+    /* Framebuffer (GOP) */
+    EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
+    if (BS->HandleProtocol(ST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (void **)&gop) == EFI_SUCCESS && gop && gop->Mode && gop->Mode->Info) {
+        bi->framebuffer.base = (uint64_t)gop->Mode->FrameBufferBase;
+        bi->framebuffer.size = (uint64_t)gop->Mode->FrameBufferSize;
+        bi->framebuffer.width = gop->Mode->Info->HorizontalResolution;
+        bi->framebuffer.height = gop->Mode->Info->VerticalResolution;
+        bi->framebuffer.stride = gop->Mode->Info->PixelsPerScanLine;
+        bi->framebuffer.bpp = 32;
+        puts16(u"[boot] GOP framebuffer ok\r\n");
+    } else {
+        puts16(u"[boot] GOP framebuffer unavailable\r\n");
+    }
 
     /* Memory map (first call to size) */
     UINTN map_size = 0, map_key = 0, desc_size = 0; uint32_t desc_ver = 0;

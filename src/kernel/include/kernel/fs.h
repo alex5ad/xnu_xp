@@ -92,6 +92,7 @@ struct inode_ops {
     int (*readdir)(struct inode *ino, vfs_dentry_cb cb, void *ctx);
     int (*truncate)(struct inode *ino, uint64_t size);
     int64_t (*llseek)(struct file *f, int64_t off, int whence); /* -errno or new pos */
+    int (*ioctl)(struct file *f, uint64_t cmd, uint64_t arg); /* -errno or 0 */
     void (*release)(struct file *f);     /* last close of this file */
     void (*destroy)(struct inode *ino);  /* refs dropped to zero */
 };

@@ -90,6 +90,21 @@ void kmain(struct bootinfo *bi) {
     heap_init();
     vfs_init(); /* M3: mount initramfs/, devfs/dev, procfs/proc, ramfs/tmp */
 
+    /* Framebuffer (GOP) */
+    if (bi->framebuffer.base && bi->framebuffer.size) {
+        extern void devfs_set_framebuffer(uint64_t base, uint64_t size, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp);
+        devfs_set_framebuffer(bi->framebuffer.base, bi->framebuffer.size,
+                              bi->framebuffer.width, bi->framebuffer.height,
+                              bi->framebuffer.stride, bi->framebuffer.bpp);
+        serial_write("[fb] GOP framebuffer registered\n");
+        klogf_u64("[fb] base=", bi->framebuffer.base);
+        klogf_u64("[fb] size=", bi->framebuffer.size);
+        klogf_u64("[fb] width=", bi->framebuffer.width);
+        klogf_u64("[fb] height=", bi->framebuffer.height);
+    } else {
+        serial_write("[fb] no framebuffer from bootloader\n");
+    }
+
     /* ACPI / interrupt controllers */
     if (acpi_init(bi) == 0) {
         lapic_init();

@@ -78,6 +78,22 @@ static char *gen_cmdline(void) {
     return d;
 }
 
+static char *gen_fb(void) {
+    extern void devfs_get_framebuffer(uint64_t *base, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *bpp);
+    uint64_t base=0,size=0; uint32_t w=0,h=0,stride=0,bpp=0;
+    devfs_get_framebuffer(&base,&size,&w,&h,&stride,&bpp);
+    char *d = (char *)kzalloc(256);
+    if (!d) return NULL;
+    size_t len=0;
+    append_str(d,256,&len,"base="); append_dec(d,256,&len,base); append_str(d,256,&len,"\n");
+    append_str(d,256,&len,"size="); append_dec(d,256,&len,size); append_str(d,256,&len,"\n");
+    append_str(d,256,&len,"width="); append_dec(d,256,&len,w); append_str(d,256,&len,"\n");
+    append_str(d,256,&len,"height="); append_dec(d,256,&len,h); append_str(d,256,&len,"\n");
+    append_str(d,256,&len,"stride="); append_dec(d,256,&len,stride); append_str(d,256,&len,"\n");
+    append_str(d,256,&len,"bpp="); append_dec(d,256,&len,bpp); append_str(d,256,&len,"\n");
+    return d;
+}
+
 static char *gen_status(void) {
     struct task *t = sched_current();
     char *d = (char *)kzalloc(256);
@@ -124,6 +140,7 @@ static const struct proc_entry proc_entries[] = {
     {"uptime", gen_uptime, 3002},
     {"mounts", gen_mounts, 3003},
     {"cmdline", gen_cmdline, 3004},
+    {"fb", gen_fb, 3005},
 };
 
 static int proc_read(struct file *f, void *buf, size_t len, size_t *out) {

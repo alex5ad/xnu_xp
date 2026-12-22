@@ -4,10 +4,21 @@
 #include <kernel/proc.h>
 
 extern void *memset(void *dst, int c, size_t n);
+extern void *memcpy(void *dst, const void *src, size_t n);
+
+static inline unsigned char inb_kbd(unsigned short port) {
+    unsigned char v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v;
+}
+static int kbd_getc(void) {
+    unsigned char st = inb_kbd(0x64);
+    if (!(st & 1)) return -1;      /* no data */
+    if (st & 0x20) return -1;      /* mouse data, ignore here */
+    return (int)inb_kbd(0x60);
+}
 #define EAGAIN 11
 
 
-enum dev_kind { DEV_NULL, DEV_ZERO, DEV_FULL, DEV_CONSOLE };
+enum dev_kind { DEV_NULL, DEV_ZERO, DEV_FULL, DEV_CONSOLE, DEV_FB, DEV_KBD };
 
 struct dev_info {
     const char *name;
@@ -22,7 +33,31 @@ static const struct dev_info devs[] = {
     {"full", DEV_FULL, (1ULL << 8) | 7, 0666},
     {"console", DEV_CONSOLE, (5ULL << 8) | 1, 0666},
     {"tty", DEV_CONSOLE, (5ULL << 8) | 0, 0666},
+    {"fb0", DEV_FB, (29ULL << 8) | 0, 0666},
+    {"kbd0", DEV_KBD, (11ULL << 8) | 0, 0444},
 };
+
+struct fb_info {
+    uint64_t base;
+    uint64_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t bpp;
+};
+static struct fb_info g_fb;
+
+void devfs_set_framebuffer(uint64_t base, uint64_t size, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp) {
+    g_fb.base = base; g_fb.size = size; g_fb.width = width; g_fb.height = height; g_fb.stride = stride; g_fb.bpp = bpp;
+}
+void devfs_get_framebuffer(uint64_t *base, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *bpp) {
+    if (base) *base = g_fb.base;
+    if (size) *size = g_fb.size;
+    if (w) *w = g_fb.width;
+    if (h) *h = g_fb.height;
+    if (stride) *stride = g_fb.stride;
+    if (bpp) *bpp = g_fb.bpp;
+}
 
 static const struct dev_info *find_dev(const char *rel) {
     if (!rel || rel[0] != '/') return NULL;
@@ -65,6 +100,32 @@ static int dev_read(struct file *f, void *buf, size_t len, size_t *out) {
         *out = done;
         return 0;
     }
+    case DEV_FB: {
+        if (!g_fb.base || !g_fb.size) { *out = 0; return -22; }
+        uint64_t pos = f->pos;
+        if (pos >= g_fb.size) { *out = 0; return 0; }
+        if (pos + len > g_fb.size) len = (size_t)(g_fb.size - pos);
+        memcpy(buf, (void *)(uintptr_t)(0xFFFF800000000000ULL + g_fb.base + pos), len);
+        f->pos += len;
+        *out = len;
+        return 0;
+    }
+    case DEV_KBD: {
+        unsigned char *p = (unsigned char *)buf;
+        size_t done = 0;
+        while (done < len) {
+            int c = kbd_getc();
+            if (c < 0) {
+                if (done) break;
+                if (f->flags & O_NONBLOCK) return -EAGAIN;
+                sched_yield();
+                continue;
+            }
+            p[done++] = (unsigned char)c;
+        }
+        *out = done;
+        return 0;
+    }
     }
     return -22; /* -EINVAL */
 }
@@ -84,12 +145,51 @@ static int dev_write(struct file *f, const void *buf, size_t len, size_t *out) {
         *out = len;
         return 0;
     }
+    case DEV_FB: {
+        if (!g_fb.base || !g_fb.size) return -22;
+        uint64_t pos = f->pos;
+        if (pos >= g_fb.size) { *out = 0; return -28; }
+        if (pos + len > g_fb.size) len = (size_t)(g_fb.size - pos);
+        memcpy((void *)(uintptr_t)(0xFFFF800000000000ULL + g_fb.base + pos), buf, len);
+        f->pos += len;
+        *out = len;
+        return 0;
+    }
+    case DEV_KBD:
+        return -22;
     }
     return -22; /* -EINVAL */
 }
 
+struct fb_info_user {
+    uint64_t base;
+    uint64_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride; /* pixels */
+    uint32_t bpp;
+};
+
+#define FB_IOCTL_GET_INFO 0x4600u
+
+static int dev_ioctl(struct file *f, uint64_t cmd, uint64_t arg) {
+    const struct dev_info *d = (const struct dev_info *)f->ino->data;
+    if (d->kind == DEV_FB && cmd == FB_IOCTL_GET_INFO) {
+        struct fb_info_user u;
+        u.base = g_fb.base; u.size = g_fb.size; u.width = g_fb.width;
+        u.height = g_fb.height; u.stride = g_fb.stride; u.bpp = g_fb.bpp;
+        /* syscall layer copies; but we have no usercopy here - return via special path? */
+        /* handled by syscall_dispatch for safety; return -ENOTTY to fallthrough not right */
+        (void)arg; (void)u;
+        return -25; /* ENOTTY - ioctl handled specially in dispatch */
+    }
+    (void)arg;
+    return -25; /* ENOTTY */
+}
+
 static int64_t dev_llseek(struct file *f, int64_t off, int whence) {
     (void)whence;
+    if (off < 0) return -22;
     f->pos = (uint64_t)off;
     return off;
 }
@@ -108,6 +208,7 @@ static const struct inode_ops dev_file_ops = {
     .readdir = NULL,
     .truncate = NULL,
     .llseek = dev_llseek,
+    .ioctl = dev_ioctl,
     .release = NULL,
     .destroy = NULL, /* data points at static table; inode freed by vfs */
 };

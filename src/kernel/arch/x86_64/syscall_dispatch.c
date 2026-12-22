@@ -275,10 +275,29 @@ static uint64_t sys_iov_common(struct task *t, struct user_context *f,
     return total;
 }
 
+struct fb_info_user_k {
+    uint64_t base;
+    uint64_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t bpp;
+};
+extern void devfs_get_framebuffer(uint64_t *base, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *bpp);
+
 static uint64_t sys_ioctl(struct task *t, struct user_context *f) {
     struct file *file = fd_get(t, (int)f->rdi);
     if (!file || !file->ino) return (uint64_t)-EBADF;
     uint64_t req = f->rsi;
+    /* framebuffer info ioctl */
+    if (file->ino->kind == INODE_CHRDEV && (file->ino->rdev >> 8) == 29 && req == 0x4600u) {
+        struct fb_info_user_k info;
+        memset(&info, 0, sizeof(info));
+        devfs_get_framebuffer(&info.base, &info.size, &info.width, &info.height, &info.stride, &info.bpp);
+        if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(info), 1)) return (uint64_t)-EFAULT;
+        if (vmm_copy_to_user(task_pml4(t), f->rdx, &info, sizeof(info)) != 0) return (uint64_t)-EFAULT;
+        return 0;
+    }
     int is_console = (file->ino->kind == INODE_CHRDEV) &&
                      ((file->ino->rdev >> 8) == 5);
     if (!is_console) return (uint64_t)-ENOTTY;

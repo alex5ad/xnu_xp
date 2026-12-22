@@ -67,9 +67,11 @@ PWD_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $
 UNAME_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/uname.o
 TRUE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/true.o
 FALSE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/false.o
+FBINFO_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/fbinfo.o
+FBTEST_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/fbtest.o
 
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf $(BUILD)/fbinfo.elf $(BUILD)/fbtest.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -128,6 +130,12 @@ $(BUILD)/apps/true.o: apps/true.c | dirs
 $(BUILD)/apps/false.o: apps/false.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/apps/fbinfo.o: apps/fbinfo.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/fbtest.o: apps/fbtest.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
 
@@ -172,6 +180,12 @@ $(BUILD)/true.elf: $(TRUE_OBJS) user.ld | dirs
 
 $(BUILD)/false.elf: $(FALSE_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(FALSE_OBJS)
+
+$(BUILD)/fbinfo.elf: $(FBINFO_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(FBINFO_OBJS)
+
+$(BUILD)/fbtest.elf: $(FBTEST_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(FBTEST_OBJS)
 
 clean:
 	rm -rf $(BUILD)

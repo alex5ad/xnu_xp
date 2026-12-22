@@ -730,12 +730,19 @@ static int range_used(struct task *t, uint64_t base, uint64_t len) {
 }
 
 static uint64_t do_mmap(struct task *t, uint64_t addr, uint64_t len,
-                        int prot, int flags) {
+                        int prot, int flags, int fd, uint64_t off) {
     if (!t->cr3 || !len) return (uint64_t)-EINVAL;
     if (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) return (uint64_t)-EINVAL;
     if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) return (uint64_t)-EPERM; /* W^X */
-    len = align_up(len, PAGE_SIZE);
-    if (!(flags & MAP_ANONYMOUS)) return (uint64_t)-ENOMEM;
+    uint64_t map_len = align_up(len, PAGE_SIZE);
+    int file_backed = !(flags & MAP_ANONYMOUS);
+
+    struct file *file = NULL;
+    if (file_backed) {
+        if (flags & MAP_SHARED) return (uint64_t)-22; /* EINVAL: shared file mmap not yet supported */
+        file = fd_get(t, fd);
+        if (!file || !file->ino) return (uint64_t)-EBADF;
+    }
 
     uint64_t base;
     if (flags & MAP_FIXED) {
@@ -744,24 +751,47 @@ static uint64_t do_mmap(struct task *t, uint64_t addr, uint64_t len,
     } else {
         base = align_up(addr ? addr : next_mmap_va, PAGE_SIZE);
         if (base < USER_MMAP_BASE) base = USER_MMAP_BASE;
-        while (range_used(t, base, len)) base += PAGE_SIZE;
-        if (base + len >= 0x0000800000000000ULL) return (uint64_t)-ENOMEM;
-        next_mmap_va = base + len;
+        while (range_used(t, base, map_len)) base += PAGE_SIZE;
+        if (base + map_len >= 0x0000800000000000ULL) return (uint64_t)-ENOMEM;
+        next_mmap_va = base + map_len;
     }
-    if (range_used(t, base, len)) return (uint64_t)-ENOMEM;
+    if ((flags & MAP_FIXED) == 0 && range_used(t, base, map_len)) return (uint64_t)-ENOMEM;
 
     uint64_t pte_flags = 0;
-    if (prot & PROT_WRITE) pte_flags |= PTE_WRITE;
+    if ((prot & PROT_WRITE) || file_backed) pte_flags |= PTE_WRITE; /* writable during file load */
     if (prot & PROT_EXEC) pte_flags &= ~PTE_NX; /* executable: NX must be clear */
     else pte_flags |= PTE_NX;
 
     uint64_t *pml4 = task_pml4(t);
-    for (uint64_t va = base; va < base + len; va += PAGE_SIZE)
+    for (uint64_t va = base; va < base + map_len; va += PAGE_SIZE)
         if (vmm_map_user_page(pml4, va, pte_flags) != 0) return (uint64_t)-ENOMEM;
-    if (task_add_vma(t, base, len, (uint64_t)prot, VMA_ANON) != 0)
+
+    if (file_backed) {
+        /* Read file contents into mapping (private copy). */
+        uint64_t old_pos = file->pos;
+        file->pos = off;
+        uint64_t copied = 0;
+        while (copied < len) {
+            size_t got = 0;
+            char tmp[512];
+            size_t want = (size_t)(len - copied);
+            if (want > sizeof(tmp)) want = sizeof(tmp);
+            int r = vfs_read(file, tmp, want, &got);
+            if (r < 0 || got == 0) break;
+            /* copy to user pages */
+            if (vmm_copy_to_user(pml4, base + copied, tmp, got) != 0) { file->pos = old_pos; return (uint64_t)-EFAULT; }
+            copied += got;
+        }
+        file->pos = old_pos;
+        /* TODO: tighten to requested prot (drop WRITE) when page-table update helper exists */
+    }
+
+    if (task_add_vma(t, base, map_len, (uint64_t)prot, VMA_ANON) != 0)
         return (uint64_t)-ENOMEM;
     serial_write("[mm] mmap "); serial_write_hex64(base);
-    serial_write(" len="); serial_write_hex64(len); serial_write("\n");
+    serial_write(" len="); serial_write_hex64(map_len);
+    if (file_backed) serial_write(" file");
+    serial_write("\n");
     return base;
 }
 
@@ -1189,7 +1219,7 @@ uint64_t syscall_dispatch(struct user_context *f) {
     case SYS_brk:
         return sys_brk(t, f);
     case SYS_mmap:
-        return do_mmap(t, f->rdi, f->rsi, (int)f->rdx, (int)f->r10);
+        return do_mmap(t, f->rdi, f->rsi, (int)f->rdx, (int)f->r10, (int)f->r8, f->r9);
     case SYS_munmap:
         return sys_munmap(t, f->rdi, f->rsi);
     case SYS_mprotect:

@@ -128,7 +128,10 @@ int main(void) {
     out("[sh] xnu-xp shell (type 'help')\n");
     static char line[128];
     for (;;) {
-        out("xnu-sh$ ");
+        char cwd[128];
+        long cn = syscall2(SYS_getcwd, (long)cwd, (long)sizeof(cwd));
+        if (cn > 0) { cwd[cn - 1] = 0; out("xnu-sh:"); out(cwd); out("$ "); }
+        else out("xnu-sh$ ");
         long len = read_line(line, sizeof(line));
         if (len < 0) return 0; /* EOF */
         /* Tokenize in place on spaces/tabs. */

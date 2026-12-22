@@ -8,6 +8,7 @@
 #include <kernel/initramfs.h>
 #include <kernel/spinlock.h>
 #include <kernel/fs.h>
+#include <kernel/pmm.h>
 #include <kernel/serial.h>
 #include "../arch/x86_64/cpu.h"
 
@@ -1036,6 +1037,37 @@ static void fill_utsname(char *dst[6]) {
     }
 }
 
+struct linux_sysinfo {
+    int64_t uptime;
+    uint64_t loads[3];
+    uint64_t totalram;
+    uint64_t freeram;
+    uint64_t sharedram;
+    uint64_t bufferram;
+    uint64_t totalswap;
+    uint64_t freeswap;
+    uint16_t procs;
+    uint16_t pad;
+    uint64_t totalhigh;
+    uint64_t freehigh;
+    uint32_t mem_unit;
+    char _f[20];
+};
+
+static uint64_t sys_sysinfo(struct task *t, struct user_context *f) {
+    if (!vmm_user_range_valid(t->cr3, f->rdi, sizeof(struct linux_sysinfo), 1))
+        return (uint64_t)-EFAULT;
+    struct linux_sysinfo si;
+    memset(&si, 0, sizeof(si));
+    si.uptime = 0;
+    si.totalram = pmm_total_pages() * 4096ULL;
+    si.freeram = pmm_free_pages() * 4096ULL;
+    si.mem_unit = 1;
+    si.procs = 1;
+    vmm_copy_to_user(task_pml4(t), f->rdi, &si, sizeof(si));
+    return 0;
+}
+
 static uint64_t sys_uname(struct task *t, struct user_context *f) {
     if (!vmm_user_range_valid(t->cr3, f->rdi, 65 * 6, 1)) return (uint64_t)-EFAULT;
     char buf[65 * 6];
@@ -1071,8 +1103,12 @@ uint64_t syscall_dispatch(struct user_context *f) {
     case SYS_getpid:
     case SYS_gettid:
         return (uint64_t)t->id;
+    case SYS_getppid:
+        return (uint64_t)(t->parent ? t->parent->id : 0);
     case SYS_getuid:
     case SYS_getgid:
+    case 107: /* geteuid */
+    case 108: /* getegid */
         return 0;
     case SYS_arch_prctl:
         if (f->rdi == ARCH_SET_FS) {
@@ -1121,6 +1157,8 @@ uint64_t syscall_dispatch(struct user_context *f) {
         return sys_nanosleep(t, f);
     case SYS_uname:
         return sys_uname(t, f);
+    case SYS_sysinfo:
+        return sys_sysinfo(t, f);
     case SYS_sched_yield:
         sched_yield();
         return 0;

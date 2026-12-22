@@ -40,6 +40,12 @@ extern "C" {
 #define SYS_getcwd 79
 #define SYS_chdir 80
 #define SYS_getdents64 217
+#define SYS_uname 63
+#define SYS_getrandom 318
+#define SYS_sysinfo 99
+#define SYS_clock_gettime 228
+#define SYS_exit_group 231
+#define SYS_nanosleep 35
 #define SYS_pipe 22
 #define SYS_pipe2 293
 #define SYS_mkdir 83

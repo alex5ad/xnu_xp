@@ -32,6 +32,9 @@
 #define SYS_nanosleep     35
 #define SYS_getpid        39
 #define SYS_uname         63
+#define SYS_sysinfo       99
+#define SYS_getppid      110
+#define SYS_nanosleep      35
 #define SYS_fcntl         72
 #define SYS_getcwd        79
 #define SYS_mkdir         83

@@ -38,6 +38,11 @@ if tcc and Path(tcc).exists():
     runmain=os.environ.get('TCC_RUNMAIN')
     if libtcc and Path(libtcc).exists(): add(specs,'/lib/tcc/libtcc1.a',libtcc)
     if runmain and Path(runmain).exists(): add(specs,'/lib/tcc/runmain.o',runmain)
+# optional C++ compiler binary (statically linked Linux ELF)
+cxx=os.environ.get('CXX_BIN')
+if cxx and Path(cxx).exists():
+    add(specs,'/bin/g++',cxx)
+    add(specs,'/bin/c++',cxx)
 if Path(musl_sysroot+'/include').exists():
     add_tree(specs, musl_sysroot+'/include', '/usr/include')
 for f in ['libc.a','crt1.o','crti.o','crtn.o','Scrt1.o','rcrt1.o']:
@@ -46,9 +51,11 @@ for f in ['libc.a','crt1.o','crti.o','crtn.o','Scrt1.o','rcrt1.o']:
         add(specs,'/usr/lib/'+f,str(p))
         add(specs,'/usr/lib64/'+f,str(p))
         add(specs,'/lib/tcc/'+f,str(p))
-# sample source
+# sample sources
 hello_c = b'#include <stdio.h>\nint main(void){ printf("native C compile+run on xnu_xp\\n"); return 0; }\n'
 specs.append((b'/etc/hello.c', hello_c))
+hello_cpp = b'#include <stdio.h>\nint main(){ printf("native C++ compile+run on xnu_xp\\n"); return 0; }\n'
+specs.append((b'/etc/hello.cpp', hello_cpp))
 # encode
 header_size = 8 + 4 + ENTRY.size * len(specs)
 payload=bytearray(); entries=bytearray(); offset=header_size

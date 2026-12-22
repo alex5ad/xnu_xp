@@ -1,5 +1,6 @@
 #include <kernel/serial.h>
 #include <kernel/spinlock.h>
+#include <kernel/fbcon.h>
 
 static spinlock_t serial_lock = SPINLOCK_INIT;
 
@@ -36,6 +37,7 @@ void serial_putc(char c) {
     uint64_t flags = spin_lock_irqsave(&serial_lock);
     serial_putc_unlocked(c);
     spin_unlock_irqrestore(&serial_lock, flags);
+    if (fbcon_ready()) fbcon_putc(c);
 }
 
 static void serial_write_unlocked(const char *s) {
@@ -46,6 +48,7 @@ void serial_write(const char *s) {
     uint64_t flags = spin_lock_irqsave(&serial_lock);
     serial_write_unlocked(s);
     spin_unlock_irqrestore(&serial_lock, flags);
+    if (fbcon_ready()) fbcon_write(s, __builtin_strlen(s));
 }
 
 void serial_write_hex64(uint64_t v) {

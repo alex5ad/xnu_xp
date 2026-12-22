@@ -9,11 +9,69 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 static inline unsigned char inb_kbd(unsigned short port) {
     unsigned char v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v;
 }
-static int kbd_getc(void) {
+static int kbd_getc_raw(void) {
     unsigned char st = inb_kbd(0x64);
     if (!(st & 1)) return -1;      /* no data */
     if (st & 0x20) return -1;      /* mouse data, ignore here */
     return (int)inb_kbd(0x60);
+}
+
+/* Minimal PS/2 Set 1 scancode -> ASCII. */
+static int kbd_shift = 0;
+static int kbd_caps = 0;
+static int kbd_ext = 0;
+
+static int kbd_scancode_to_ascii(int sc) {
+    if (sc == 0xE0) { kbd_ext = 1; return -1; }
+    if (kbd_ext) {
+        kbd_ext = 0;
+        if (sc == 0x48) return -1; /* up */
+        if (sc == 0x50) return -1; /* down */
+        if (sc == 0x4B) return -1; /* left */
+        if (sc == 0x4D) return -1; /* right */
+        return -1;
+    }
+    int release = sc & 0x80;
+    int code = sc & 0x7F;
+    if (code == 0x2A || code == 0x36) { kbd_shift = release ? 0 : 1; return -1; }
+    if (code == 0x3A && !release) { kbd_caps = !kbd_caps; return -1; }
+    if (release) return -1;
+
+    static const char map[128] = {
+        0,27,'1','2','3','4','5','6','7','8','9','0','-','=', '\b','\t',
+        'q','w','e','r','t','y','u','i','o','p','[',']','\n',0,
+        'a','s','d','f','g','h','j','k','l',';','\'','`',0,'\\',
+        'z','x','c','v','b','n','m',',','.','/',0,'*',0,' ',0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    static const char map_shift[128] = {
+        0,27,'!','@','#','$','%','^','&','*','(',')','_','+', '\b','\t',
+        'Q','W','E','R','T','Y','U','I','O','P','{','}','\n',0,
+        'A','S','D','F','G','H','J','K','L',':','"','~',0,'|',
+        'Z','X','C','V','B','N','M','<','>','?',0,'*',0,' ',0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    if (code >= 128) return -1;
+    char c = kbd_shift ? map_shift[code] : map[code];
+    if (!c) return -1;
+    if (c >= 'a' && c <= 'z' && kbd_caps) c = c - 'a' + 'A';
+    else if (c >= 'A' && c <= 'Z' && kbd_caps && !kbd_shift) c = c - 'A' + 'a';
+    return (unsigned char)c;
+}
+
+static int kbd_getc(void) {
+    for (;;) {
+        int sc = kbd_getc_raw();
+        if (sc < 0) return -1;
+        int c = kbd_scancode_to_ascii(sc);
+        if (c >= 0) return c;
+    }
 }
 #define EAGAIN 11
 
@@ -89,12 +147,15 @@ static int dev_read(struct file *f, void *buf, size_t len, size_t *out) {
         size_t done = 0;
         while (done < len) {
             int c = serial_getc();
+            if (c < 0) c = kbd_getc();
             if (c < 0) {
                 if (done) break;
                 if (f->flags & O_NONBLOCK) return -EAGAIN;
-                sched_yield(); /* poll the UART; no RX IRQ wired yet */
+                sched_yield(); /* poll UART/keyboard; no IRQ wired yet */
                 continue;
             }
+            /* normalize CR to NL for keyboard/serial */
+            if (c == '\r') c = '\n';
             p[done++] = (unsigned char)c;
         }
         *out = done;

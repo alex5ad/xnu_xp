@@ -51,6 +51,7 @@ KERNEL_SRCS := \
 	src/kernel/fs/virtio_blk.c \
 	src/kernel/fs/fatfs.c \
 	src/kernel/fs/ext4fs.c \
+	src/kernel/drivers/fbcon.c \
 	src/kernel/mm/pmm.c \
 	src/kernel/mm/vmm.c \
 	src/kernel/mm/heap.c \
@@ -115,7 +116,7 @@ hooks:
 	@./scripts/setup-git-hooks.sh
 
 dirs:
-	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc $(BUILD)/obj/kernel/fs
+	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc $(BUILD)/obj/kernel/fs $(BUILD)/obj/kernel/drivers
 
 $(BUILD)/obj/kernel/arch/x86_64/%.S.o: src/kernel/arch/x86_64/%.S | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
@@ -130,6 +131,9 @@ $(BUILD)/obj/kernel/lib/%.c.o: src/kernel/lib/%.c | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/kernel/proc/%.c.o: src/kernel/proc/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/drivers/%.c.o: src/kernel/drivers/%.c | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/kernel/%.c.o: src/kernel/%.c | dirs

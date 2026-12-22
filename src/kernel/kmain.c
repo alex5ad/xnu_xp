@@ -93,9 +93,13 @@ void kmain(struct bootinfo *bi) {
     /* Framebuffer (GOP) */
     if (bi->framebuffer.base && bi->framebuffer.size) {
         extern void devfs_set_framebuffer(uint64_t base, uint64_t size, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp);
+        extern void fbcon_init(uint64_t base_phys, uint64_t size, uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp);
         devfs_set_framebuffer(bi->framebuffer.base, bi->framebuffer.size,
                               bi->framebuffer.width, bi->framebuffer.height,
                               bi->framebuffer.stride, bi->framebuffer.bpp);
+        fbcon_init(bi->framebuffer.base, bi->framebuffer.size,
+                   bi->framebuffer.width, bi->framebuffer.height,
+                   bi->framebuffer.stride, bi->framebuffer.bpp);
         serial_write("[fb] GOP framebuffer registered\n");
         klogf_u64("[fb] base=", bi->framebuffer.base);
         klogf_u64("[fb] size=", bi->framebuffer.size);

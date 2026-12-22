@@ -59,12 +59,6 @@ static inline void wrmsr(uint32_t msr, uint64_t v) {
     __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(msr));
 }
 
-static inline uint64_t rdmsr(uint32_t msr) {
-    uint32_t lo, hi;
-    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
-    return ((uint64_t)hi << 32) | lo;
-}
-
 static uint64_t *task_pml4(struct task *t) {
     return (uint64_t *)(HHDM_BASE + t->cr3);
 }
@@ -255,15 +249,16 @@ static uint64_t sys_iov_common(struct task *t, struct user_context *f,
                                int do_read) {
     struct file *file = fd_get(t, (int)f->rdi);
     if (!file) return (uint64_t)-EBADF;
-    uint64_t cnt = f->rsi;
+    uint64_t iov = f->rsi;
+    uint64_t cnt = f->rdx;
     if (cnt > 1024) return (uint64_t)-EINVAL;
     if (cnt == 0) return 0;
-    if (!vmm_user_range_valid(t->cr3, f->rdx, cnt * 16, 0))
+    if (!vmm_user_range_valid(t->cr3, iov, cnt * 16, 0))
         return (uint64_t)-EFAULT;
     uint64_t total = 0;
     for (uint64_t i = 0; i < cnt; i++) {
         uint64_t vec[2];
-        if (vmm_copy_from_user(task_pml4(t), f->rdx + i * 16, vec, 16) != 0)
+        if (vmm_copy_from_user(task_pml4(t), iov + i * 16, vec, 16) != 0)
             return total ? total : (uint64_t)-EFAULT;
         uint64_t base = vec[0], len = vec[1];
         if (!len) continue;
@@ -879,9 +874,13 @@ uint64_t syscall_dispatch(struct user_context *f) {
     case SYS_getgid:
         return 0;
     case SYS_arch_prctl:
-        if (f->rdi == ARCH_SET_FS) { wrmsr(IA32_FS_BASE, f->rsi); return 0; }
+        if (f->rdi == ARCH_SET_FS) {
+            t->fs_base = f->rsi;
+            wrmsr(IA32_FS_BASE, f->rsi);
+            return 0;
+        }
         if (f->rdi == ARCH_GET_FS) {
-            uint64_t fs = rdmsr(IA32_FS_BASE);
+            uint64_t fs = t->fs_base;
             if (!vmm_user_range_valid(t->cr3, f->rsi, 8, 1)) return (uint64_t)-EFAULT;
             vmm_copy_to_user(task_pml4(t), f->rsi, &fs, 8);
             return 0;

@@ -64,6 +64,12 @@ BOOT_SRCS := src/boot/efi_main.c src/boot/jump_to_kernel.S
 KERNEL_OBJS := $(patsubst src/%,$(BUILD)/obj/%.o,$(KERNEL_SRCS))
 BOOT_OBJS := $(patsubst src/%,$(BUILD)/obj/%.o,$(BOOT_SRCS))
 
+# Every kernel object depends on every kernel header: several core structs
+# (task, user_context, file, inode) are shared across translation units, and
+# a stale object with different field offsets corrupts memory silently.
+KERNEL_HEADERS := $(wildcard src/kernel/include/kernel/*.h) src/kernel/arch/x86_64/cpu.h
+$(KERNEL_OBJS): $(KERNEL_HEADERS)
+
 # Optional embedded Objective-C++ /init ELF for the M2 usermode smoke.
 WITH_USER_INIT ?= 0
 KERNEL_CONFIG := $(BUILD)/.config-user-init-$(WITH_USER_INIT)

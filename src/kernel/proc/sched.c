@@ -21,6 +21,11 @@ static struct task *idle_task;
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static int next_id = 1;
 
+static inline void wrmsr_fs_base(uint64_t v) {
+    uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
+    __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(0xC0000100u));
+}
+
 static inline void restore_flags(uint64_t flags) {
     __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
 }
@@ -157,6 +162,7 @@ static void switch_to(struct task *prev, struct task *next, uint64_t flags) {
     next->state = TASK_RUNNING;
     next->on_cpu = 0; /* M1/M2: scheduler is BSP-local */
     current_task = next;
+    wrmsr_fs_base(next->fs_base); /* per-task TLS base (musl) */
     cpu_set_rsp0(next->kernel_stack_top);
     syscall_kernel_rsp = next->kernel_stack_top;
 

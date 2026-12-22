@@ -94,6 +94,7 @@ struct task {
     uint64_t user_rip;
     uint64_t user_rsp;
     uint64_t user_rax;
+    uint64_t fs_base;     /* IA32_FS_BASE; saved/restored on context switch */
     uint64_t irq_flags;
     uint64_t wake_tick;
     int on_cpu;

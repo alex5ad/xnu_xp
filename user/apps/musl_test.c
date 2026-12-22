@@ -1,8 +1,7 @@
-/* Static musl test program: calls write() through musl's libc. */
-#include <unistd.h>
+/* Static musl test program: exercises write/printf through musl's libc. */
+#include <stdio.h>
 
 int main(void) {
-    const char msg[] = "musl static hello\n";
-    write(1, msg, sizeof(msg) - 1);
+    printf("musl static hello\n");
     return 0;
 }

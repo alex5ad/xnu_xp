@@ -60,6 +60,7 @@ static void start_user_init(void) {
     struct task *init = task_create_user("init", img.entry, img.user_stack_top,
                                          img.pml4_phys);
     if (!init) panic("failed to create /init task", 0);
+    init->id = 1; /* conventional init PID */
     init->brk_start = img.brk_start;
     init->brk = img.brk_start;
     init->brk_limit = img.brk_start + 4ULL * 1024 * 1024;

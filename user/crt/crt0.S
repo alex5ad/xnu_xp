@@ -8,6 +8,7 @@ _start:
     xor rbp, rbp
     mov rdi, [rsp]        # argc
     lea rsi, [rsp + 8]    # argv
+    lea rdx, [rsi + rdi*8 + 8] # envp (after argv NULL terminator)
     call main
     mov rdi, rax
     call exit

@@ -19,7 +19,7 @@ static struct task tasks[MAX_TASKS];
 static struct task *current_task;
 static struct task *idle_task;
 static spinlock_t sched_lock = SPINLOCK_INIT;
-static int next_id = 1;
+static int next_id = 2; /* 1 reserved for init */
 
 static inline void wrmsr_fs_base(uint64_t v) {
     uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);

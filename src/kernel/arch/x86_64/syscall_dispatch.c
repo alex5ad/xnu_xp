@@ -14,6 +14,7 @@
 
 extern void *memset(void *dst, int c, size_t n);
 extern void *memcpy(void *dst, const void *src, size_t n);
+extern size_t strlen(const char *s);
 extern volatile uint64_t g_timer_ticks;
 
 #define EPERM   1
@@ -825,6 +826,43 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     char path[128];
     if (copy_user_string(t, f->rdi, path, sizeof(path)) <= 0) return (uint64_t)-EFAULT;
 
+    /* Copy argv/envp from the old user address space before switching CR3. */
+    char argv_buf[32][128];
+    char envp_buf[32][128];
+    int argc = 0;
+    int envc = 0;
+    memset(argv_buf, 0, sizeof(argv_buf));
+    memset(envp_buf, 0, sizeof(envp_buf));
+    if (f->rsi) {
+        for (int i = 0; i < 32; i++) {
+            uint64_t ptr = 0;
+            if (!vmm_user_range_valid(t->cr3, f->rsi + (uint64_t)i * 8, 8, 0)) break;
+            vmm_copy_from_user(task_pml4(t), f->rsi + (uint64_t)i * 8, &ptr, 8);
+            if (!ptr) break;
+            if (copy_user_string(t, ptr, argv_buf[i], sizeof(argv_buf[i])) <= 0) {
+                /* copy what we got */
+                argv_buf[i][sizeof(argv_buf[i]) - 1] = 0;
+            }
+            argc++;
+        }
+    }
+    if (f->rdx) {
+        for (int i = 0; i < 32; i++) {
+            uint64_t ptr = 0;
+            if (!vmm_user_range_valid(t->cr3, f->rdx + (uint64_t)i * 8, 8, 0)) break;
+            vmm_copy_from_user(task_pml4(t), f->rdx + (uint64_t)i * 8, &ptr, 8);
+            if (!ptr) break;
+            if (copy_user_string(t, ptr, envp_buf[i], sizeof(envp_buf[i])) <= 0)
+                envp_buf[i][sizeof(envp_buf[i]) - 1] = 0;
+            envc++;
+        }
+    }
+    if (argc == 0) {
+        /* Ensure argv[0] is the path. */
+        size_t n = strlen(path); if (n >= sizeof(argv_buf[0])) n = sizeof(argv_buf[0]) - 1;
+        memcpy(argv_buf[0], path, n); argv_buf[0][n] = 0; argc = 1;
+    }
+
     const uint8_t *image = NULL;
     size_t size = 0;
     uint8_t *vfs_image = NULL;
@@ -883,12 +921,43 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     t->brk_limit = img.brk_start + MAX_BRK_GROWTH;
     t->user_stack_top = img.user_stack_top;
 
+    /* Build initial user stack: argc, argv[], NULL, envp[], NULL, strings. */
+    uint64_t sp = img.user_stack_top;
+    uint64_t argv_ptrs[33];
+    uint64_t envp_ptrs[33];
+    for (int i = envc - 1; i >= 0; i--) {
+        size_t len = strlen(envp_buf[i]) + 1;
+        sp -= len;
+        vmm_copy_to_user(new_pml4, sp, envp_buf[i], len);
+        envp_ptrs[i] = sp;
+    }
+    envp_ptrs[envc] = 0;
+    for (int i = argc - 1; i >= 0; i--) {
+        size_t len = strlen(argv_buf[i]) + 1;
+        sp -= len;
+        vmm_copy_to_user(new_pml4, sp, argv_buf[i], len);
+        argv_ptrs[i] = sp;
+    }
+    argv_ptrs[argc] = 0;
+    sp &= ~15ULL;
+    /* auxv terminator (AT_NULL) */
+    sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
+    sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
+    /* envp NULL */
+    sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
+    for (int i = envc - 1; i >= 0; i--) { sp -= 8; vmm_copy_to_user(new_pml4, sp, &envp_ptrs[i], 8); }
+    /* argv NULL */
+    sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
+    for (int i = argc - 1; i >= 0; i--) { sp -= 8; vmm_copy_to_user(new_pml4, sp, &argv_ptrs[i], 8); }
+    uint64_t argc64 = (uint64_t)argc;
+    sp -= 8; vmm_copy_to_user(new_pml4, sp, &argc64, 8);
+
     /* execve resets the user register state. */
     f->rax = 0;
     f->rbx = f->rdx = f->rsi = f->rdi = f->rbp = 0;
     f->r8 = f->r9 = f->r10 = f->r12 = f->r13 = f->r14 = f->r15 = 0;
     f->rip = img.entry;
-    f->user_rsp = img.user_stack_top;
+    f->user_rsp = sp;
     f->rflags = 0x202;
 
     /* execve resets caught signal handlers to SIG_DFL; ignored ones stay. */

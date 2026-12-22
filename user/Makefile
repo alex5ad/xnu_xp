@@ -36,8 +36,32 @@ SH_OBJS := \
 	$(BUILD)/lib/libc_min.o \
 	$(BUILD)/apps/sh.o
 
+ECHO_OBJS := \
+	$(BUILD)/crt/crt0.o \
+	$(BUILD)/lib/syscall.o \
+	$(BUILD)/lib/libc_min.o \
+	$(BUILD)/apps/echo.o
+
+CAT_OBJS := \
+	$(BUILD)/crt/crt0.o \
+	$(BUILD)/lib/syscall.o \
+	$(BUILD)/lib/libc_min.o \
+	$(BUILD)/apps/cat.o
+
+LS_OBJS := \
+	$(BUILD)/crt/crt0.o \
+	$(BUILD)/lib/syscall.o \
+	$(BUILD)/lib/libc_min.o \
+	$(BUILD)/apps/ls.o
+
+ENV_OBJS := \
+	$(BUILD)/crt/crt0.o \
+	$(BUILD)/lib/syscall.o \
+	$(BUILD)/lib/libc_min.o \
+	$(BUILD)/apps/env.o
+
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -63,6 +87,18 @@ $(BUILD)/apps/hello.o: apps/hello.c | dirs
 $(BUILD)/apps/sh.o: apps/sh.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/apps/echo.o: apps/echo.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/cat.o: apps/cat.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/ls.o: apps/ls.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/env.o: apps/env.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
 
@@ -74,6 +110,18 @@ $(BUILD)/hello.elf: $(HELLO_OBJS) user.ld | dirs
 
 $(BUILD)/sh.elf: $(SH_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(SH_OBJS)
+
+$(BUILD)/echo.elf: $(ECHO_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(ECHO_OBJS)
+
+$(BUILD)/cat.elf: $(CAT_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(CAT_OBJS)
+
+$(BUILD)/ls.elf: $(LS_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(LS_OBJS)
+
+$(BUILD)/env.elf: $(ENV_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(ENV_OBJS)
 
 clean:
 	rm -rf $(BUILD)

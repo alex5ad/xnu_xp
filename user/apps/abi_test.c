@@ -549,6 +549,105 @@ int main(void) {
         }
     }
 
+    /* Basic userspace tools: /bin/echo, /bin/cat, /bin/ls, /bin/env. */
+    {
+        long outfd = open("/tmp/toolout.txt", O_CREAT | O_TRUNC | O_RDWR, 0644);
+        if (outfd >= 0) {
+            long pid = syscall1(SYS_clone, 17 /* SIGCHLD */);
+            if (pid == 0) {
+                syscall2(SYS_dup2, outfd, 1);
+                syscall2(SYS_dup2, outfd, 2);
+                close((int)outfd);
+                char *const av[] = {(char *)"/bin/echo", (char *)"m3echo", (char *)"ok", 0};
+                char *const ev[] = {(char *)"K=V", 0};
+                execve("/bin/echo", av, ev);
+                syscall1(SYS_exit, 127);
+            }
+            int st = 0;
+            if (pid > 0) syscall4(SYS_wait4, pid, (long)&st, 0, 0);
+            lseek((int)outfd, 0, SEEK_SET);
+            char buf[256]; long n = read((int)outfd, buf, sizeof(buf) - 1);
+            close((int)outfd);
+            syscall1(SYS_unlink, (long)"/tmp/toolout.txt");
+            int ok = (pid > 0) && ((st >> 8) & 0xFF) == 0 && n > 0 && contains(buf, n, "m3echo ok");
+            if (ok) { puts1("[m3] echo tool ok\n"); }
+            else {
+                puts1("[m3] echo tool failed n=");
+                /* print n as decimal */
+                char nb[16]; int ni=0; long nv=n; if(nv<0){puts1("-"); nv=-nv;}
+                char tmp[16]; int ti=0; if(nv==0) tmp[ti++]='0'; while(nv>0&&ti<16){tmp[ti++]=(char)('0'+(nv%10)); nv/=10;}
+                while(ti--) nb[ni++]=tmp[ti]; nb[ni]=0; puts1(nb);
+                puts1(" buf=");
+                if (n>0) { long m=n; if(m>40)m=40; write(1,buf,(unsigned long)m); }
+                puts1("\n");
+            }
+        }
+
+        outfd = open("/tmp/catout.txt", O_CREAT | O_TRUNC | O_RDWR, 0644);
+        if (outfd >= 0) {
+            long pid = syscall1(SYS_clone, 17);
+            if (pid == 0) {
+                syscall2(SYS_dup2, outfd, 1);
+                close((int)outfd);
+                char *const av[] = {(char *)"/bin/cat", (char *)"/etc/hello.txt", 0};
+                char *const ev[] = {0};
+                execve("/bin/cat", av, ev);
+                syscall1(SYS_exit, 127);
+            }
+            int st = 0;
+            if (pid > 0) syscall4(SYS_wait4, pid, (long)&st, 0, 0);
+            lseek((int)outfd, 0, SEEK_SET);
+            char buf[256]; long n = read((int)outfd, buf, sizeof(buf) - 1);
+            close((int)outfd);
+            syscall1(SYS_unlink, (long)"/tmp/catout.txt");
+            int ok = (pid > 0) && ((st >> 8) & 0xFF) == 0 && n > 0 && contains(buf, n, "hello from initramfs");
+            puts1(ok ? "[m3] cat tool ok\n" : "[m3] cat tool failed\n");
+        }
+
+        outfd = open("/tmp/lsout.txt", O_CREAT | O_TRUNC | O_RDWR, 0644);
+        if (outfd >= 0) {
+            long pid = syscall1(SYS_clone, 17);
+            if (pid == 0) {
+                syscall2(SYS_dup2, outfd, 1);
+                close((int)outfd);
+                char *const av[] = {(char *)"/bin/ls", (char *)"/bin", 0};
+                char *const ev[] = {0};
+                execve("/bin/ls", av, ev);
+                syscall1(SYS_exit, 127);
+            }
+            int st = 0;
+            if (pid > 0) syscall4(SYS_wait4, pid, (long)&st, 0, 0);
+            lseek((int)outfd, 0, SEEK_SET);
+            char buf[512]; long n = read((int)outfd, buf, sizeof(buf) - 1);
+            close((int)outfd);
+            syscall1(SYS_unlink, (long)"/tmp/lsout.txt");
+            int ok = (pid > 0) && ((st >> 8) & 0xFF) == 0 && n > 0 &&
+                     contains(buf, n, "abi_test") && contains(buf, n, "sh");
+            puts1(ok ? "[m3] ls tool ok\n" : "[m3] ls tool failed\n");
+        }
+
+        outfd = open("/tmp/envout.txt", O_CREAT | O_TRUNC | O_RDWR, 0644);
+        if (outfd >= 0) {
+            long pid = syscall1(SYS_clone, 17);
+            if (pid == 0) {
+                syscall2(SYS_dup2, outfd, 1);
+                close((int)outfd);
+                char *const av[] = {(char *)"/bin/env", 0};
+                char *const ev[] = {(char *)"FOO=bar", (char *)"HELLO=world", 0};
+                execve("/bin/env", av, ev);
+                syscall1(SYS_exit, 127);
+            }
+            int st = 0;
+            if (pid > 0) syscall4(SYS_wait4, pid, (long)&st, 0, 0);
+            lseek((int)outfd, 0, SEEK_SET);
+            char buf[256]; long n = read((int)outfd, buf, sizeof(buf) - 1);
+            close((int)outfd);
+            syscall1(SYS_unlink, (long)"/tmp/envout.txt");
+            int ok = (pid > 0) && ((st >> 8) & 0xFF) == 0 && n > 0 && contains(buf, n, "FOO=bar");
+            puts1(ok ? "[m3] env tool ok\n" : "[m3] env tool failed\n");
+        }
+    }
+
     puts1("[abi] done\n");
     /* Hand off to the static musl test binary (if present in the initramfs). */
     char *const musl_argv[] = {(char *)"/bin/musl_test", (char *)0};

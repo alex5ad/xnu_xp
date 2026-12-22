@@ -1355,6 +1355,91 @@ uint64_t syscall_dispatch(struct user_context *f) {
         return t->cr3 ? sys_unlink_common(t, f, 0) : (uint64_t)-ENOENT;
     case SYS_rename:
         return t->cr3 ? sys_rename(t, f) : (uint64_t)-ENOENT;
+    case SYS_umask:
+        return 022; /* stub */
+    case SYS_madvise:
+        return 0; /* advisory no-op */
+    case SYS_sigaltstack:
+        return 0; /* stub */
+    case SYS_rt_sigpending:
+        if (f->rdi && t->cr3) {
+            uint8_t z[8]; memset(z,0,sizeof(z));
+            if (!vmm_user_range_valid(t->cr3, f->rdi, sizeof(z), 1)) return (uint64_t)-EFAULT;
+            vmm_copy_to_user(task_pml4(t), f->rdi, z, sizeof(z));
+        }
+        return 0;
+    case SYS_clock_getres: {
+        if (f->rsi && t->cr3) {
+            uint64_t ts[2] = {0, 1000000}; /* 1ms */
+            if (!vmm_user_range_valid(t->cr3, f->rsi, sizeof(ts), 1)) return (uint64_t)-EFAULT;
+            vmm_copy_to_user(task_pml4(t), f->rsi, ts, sizeof(ts));
+        }
+        return 0;
+    }
+    case SYS_getrusage: {
+        if (f->rsi && t->cr3) {
+            uint8_t z[144]; memset(z,0,sizeof(z));
+            if (!vmm_user_range_valid(t->cr3, f->rsi, sizeof(z), 1)) return (uint64_t)-EFAULT;
+            vmm_copy_to_user(task_pml4(t), f->rsi, z, sizeof(z));
+        }
+        return 0;
+    }
+    case SYS_prlimit64: {
+        /* (pid, resource, new_rlim, old_rlim) - stub: report unlimited */
+        if (f->r10 && t->cr3) { /* old_rlim */
+            struct { uint64_t cur; uint64_t max; } rl;
+            rl.cur = (uint64_t)-1; rl.max = (uint64_t)-1;
+            if (!vmm_user_range_valid(t->cr3, f->r10, sizeof(rl), 1)) return (uint64_t)-EFAULT;
+            vmm_copy_to_user(task_pml4(t), f->r10, &rl, sizeof(rl));
+        }
+        return 0;
+    }
+    case SYS_sched_getaffinity: {
+        /* (pid, len, mask) */
+        if (f->rdx && t->cr3) {
+            uint64_t len = f->rsi;
+            if (len > 128) len = 128;
+            uint8_t z[128]; memset(z,0,sizeof(z));
+            z[0] = 0x03; /* 2 CPUs */
+            if (!vmm_user_range_valid(t->cr3, f->rdx, len, 1)) return (uint64_t)-EFAULT;
+            vmm_copy_to_user(task_pml4(t), f->rdx, z, len);
+            return (uint64_t)len;
+        }
+        return (uint64_t)-EFAULT;
+    }
+    case SYS_statfs:
+    case SYS_fstatfs: {
+        /* minimal stub: return 0 and zero struct if pointer valid */
+        uint64_t ptr = (f->rax == SYS_statfs) ? f->rsi : f->rsi;
+        if (ptr && t->cr3) {
+            uint8_t z[120]; memset(z,0,sizeof(z));
+            if (vmm_user_range_valid(t->cr3, ptr, sizeof(z), 1))
+                vmm_copy_to_user(task_pml4(t), ptr, z, sizeof(z));
+        }
+        return 0;
+    }
+    case SYS_rseq:
+        return (uint64_t)-ENOSYS; /* musl handles absence */
+    case SYS_fchmod:
+    case SYS_fchown:
+    case SYS_fchownat:
+    case SYS_fchmodat:
+    case SYS_utimensat:
+    case 132: /* utime */
+        return 0; /* no-op for compat */
+    case SYS_getxattr:
+    case SYS_lgetxattr:
+    case SYS_listxattr:
+    case SYS_llistxattr:
+        return (uint64_t)-ENOSYS;
+    case SYS_socket:
+    case SYS_connect:
+    case SYS_accept:
+    case SYS_sendto:
+    case SYS_recvfrom:
+    case SYS_bind:
+    case SYS_listen:
+        return (uint64_t)-ENOSYS; /* networking not implemented */
 
     default:
         serial_write("[syscall] unknown nr=");

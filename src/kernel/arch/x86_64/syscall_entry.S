@@ -1,14 +1,16 @@
 .intel_syntax noprefix
 .section .text
 .global syscall_entry
+.global syscall_resume_user
 .extern syscall_dispatch
+.extern signal_dispatch
 
 # Linux x86_64 syscall ABI:
 #   rax=number, rdi,rsi,rdx,r10,r8,r9
 #   rcx=user RIP, r11=user RFLAGS
 #
-# M2 minimal: one global kernel syscall stack (single user task).
-# No swapgs: FS/GS bases are managed by arch_prctl; kernel GS is unused here.
+# M2: syscall_kernel_rsp is the current task's kernel stack top. A forked
+# child resumes at syscall_resume_user with a copied syscall frame and RAX=0.
 syscall_entry:
     mov [rip + syscall_user_rsp], rsp
     mov rsp, [rip + syscall_kernel_rsp]
@@ -34,6 +36,10 @@ syscall_entry:
     call syscall_dispatch
     mov [rsp], rax                           # return value replaces saved rax
 
+    mov rdi, rsp
+    call signal_dispatch                     # may rewrite the saved frame
+
+syscall_resume_user:
     pop rax
     pop rbx
     pop rdx

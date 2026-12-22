@@ -1,0 +1,145 @@
+#include <kernel/proc.h>
+#include <kernel/heap.h>
+#include <kernel/vmm.h>
+#include <kernel/serial.h>
+#include "../arch/x86_64/cpu.h"
+
+extern void syscall_resume_user(void);
+extern void *memset(void *dst, int c, size_t n);
+
+static void fork_child_stub(void *arg) { (void)arg; }
+
+struct task *task_by_pid(int pid) {
+    /* Task slots are private to sched.c; scan via the global current tree. */
+    struct task *cur = sched_current();
+    if (!cur) return NULL;
+    if (cur->id == pid) return cur;
+
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *child = cur->children[i];
+        if (child && child->id == pid) return child;
+    }
+    return NULL;
+}
+
+int task_add_vma(struct task *t, vaddr_t base, uint64_t len, uint64_t flags,
+                 enum vma_kind kind) {
+    if (!t) return -1;
+    struct user_vma *v = (struct user_vma *)kmalloc(sizeof(*v));
+    if (!v) return -1;
+    v->base = base;
+    v->len = len;
+    v->flags = flags;
+    v->kind = kind;
+    v->next = t->vmas;
+    t->vmas = v;
+    return 0;
+}
+
+void task_free_vmas(struct task *t) {
+    if (!t) return;
+    struct user_vma *v = t->vmas;
+    while (v) {
+        struct user_vma *next = v->next;
+        kfree(v);
+        v = next;
+    }
+    t->vmas = NULL;
+}
+
+int task_clone_user(struct user_context *f, struct task **child_out) {
+    struct task *parent = sched_current();
+    if (!parent || !parent->cr3 || !f) return -22; /* -EINVAL */
+
+    uint64_t *parent_pml4 = (uint64_t *)(HHDM_BASE + parent->cr3);
+    uint64_t *child_pml4 = vmm_clone_user_pml4(parent_pml4);
+    if (!child_pml4) return -12; /* -ENOMEM */
+
+    struct task *child = task_create_kernel("fork-child", fork_child_stub, NULL);
+    if (!child) {
+        vmm_destroy_user_pml4(child_pml4);
+        return -11; /* -EAGAIN */
+    }
+
+    child->parent = parent;
+    child->cr3 = vmm_virt_to_phys(child_pml4);
+    child->user_rip = f->rip;
+    child->user_rsp = f->user_rsp;
+    child->user_rax = 0;
+    child->user_stack_top = parent->user_stack_top;
+    child->brk_start = parent->brk_start;
+    child->brk = parent->brk;
+    child->brk_limit = parent->brk_limit;
+    child->sig = parent->sig;
+    child->sig.pending = 0;
+
+    for (struct user_vma *v = parent->vmas; v; v = v->next) {
+        if (task_add_vma(child, v->base, v->len, v->flags, v->kind) != 0) {
+            vmm_destroy_user_pml4(child_pml4);
+            kfree(child->kernel_stack_base);
+            memset(child, 0, sizeof(*child));
+            child->state = TASK_UNUSED;
+            return -12;
+        }
+    }
+
+    /* The child resumes in the syscall epilogue with the parent's full user
+     * register state, except RAX=0 as Linux fork() requires. */
+    struct user_context cf = *f;
+    cf.rax = 0;
+    uint64_t *sp = (uint64_t *)child->kernel_stack_top;
+
+    /* context_switch pops six callee-saved registers before `ret`, so place
+     * six dummies below the return address; after `ret`, RSP must land on the
+     * copied syscall frame for syscall_resume_user's pop sequence. */
+    for (int i = 15; i >= 0; i--) *(--sp) = ((uint64_t *)&cf)[i];
+    *(--sp) = (uint64_t)syscall_resume_user;
+    for (int i = 0; i < 6; i++) *(--sp) = 0;
+    child->rsp = (uint64_t)sp;
+    child->state = TASK_RUNNABLE;
+
+    int slot = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (!parent->children[i]) { slot = i; break; }
+    }
+    if (slot < 0) {
+        vmm_destroy_user_pml4(child_pml4);
+        kfree(child->kernel_stack_base);
+        memset(child, 0, sizeof(*child));
+        child->state = TASK_UNUSED;
+        return -11;
+    }
+    parent->children[slot] = child;
+
+    serial_write("[proc] fork child pid=");
+    serial_write_dec64(child->id);
+    serial_write("\n");
+
+    if (child_out) *child_out = child;
+    return child->id;
+}
+
+void task_reap(struct task *t) {
+    if (!t) return;
+    struct task *parent = t->parent;
+    if (parent) {
+        for (int i = 0; i < MAX_TASKS; i++) {
+            if (parent->children[i] == t) { parent->children[i] = NULL; break; }
+        }
+    }
+
+    task_free_vmas(t);
+    uint64_t pml4_phys = t->cr3;
+    void *stack = t->kernel_stack_base;
+    uint64_t id = t->id;
+    memset(t, 0, sizeof(*t));
+    t->state = TASK_UNUSED;
+    t->id = 0;
+
+    if (pml4_phys) vmm_destroy_user_pml4((uint64_t *)(HHDM_BASE + pml4_phys));
+    if (stack) kfree(stack);
+
+    serial_write("[proc] reaped pid=");
+    serial_write_dec64(id);
+    serial_write("\n");
+}

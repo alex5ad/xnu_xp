@@ -16,3 +16,13 @@ uint64_t *vmm_kernel_pml4(void);
 uint64_t *vmm_new_user_pml4(void);
 paddr_t vmm_virt_to_phys(void *virt);
 int vmm_user_range_valid(uint64_t cr3_phys, uint64_t va, uint64_t len, int write);
+
+/* M2 user address-space operations. All addresses are low-half user VAs. */
+uint64_t *vmm_clone_user_pml4(uint64_t *src_pml4);
+void vmm_destroy_user_pml4(uint64_t *pml4);
+int vmm_map_user_page(uint64_t *pml4, vaddr_t va, uint64_t flags);
+int vmm_unmap_user_page(uint64_t *pml4, vaddr_t va);
+int vmm_protect_user_range(uint64_t *pml4, vaddr_t va, uint64_t len, uint64_t flags);
+int vmm_copy_to_user(uint64_t *pml4, vaddr_t va, const void *src, size_t len);
+int vmm_copy_from_user(uint64_t *pml4, vaddr_t va, void *dst, size_t len);
+paddr_t vmm_user_va_to_phys(uint64_t *pml4, vaddr_t va);

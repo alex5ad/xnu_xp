@@ -12,9 +12,9 @@ This is an early bring-up kernel, not a production OS.
 |---|---|---|
 | M0 Boot/skeleton | Implemented | UEFI loader, higher-half kernel, GDT/TSS/IST, IDT/ISR, PMM/VMM, heap, serial, PIC/PIT smoke path. |
 | M1 Core kernel | Implemented (static-verified) | ACPI/MADT, xAPIC/IOAPIC, LAPIC timer calibration, SMP AP bring-up path, scheduler, sleep/wakeup, mutex/rwlock, slab. |
-| M2 ABI groundwork | In progress | Syscall MSR setup/entry, ring3 entry path, static ELF64 loader, user address-space helpers, minimal Linux syscall subset, Obj-C++ userspace stage 1 (`/init`). |
+| M2 ABI groundwork | Implemented (runtime-verified) | ring3 syscalls (write/read/brk/mmap/munmap/mprotect/clone/execve/wait4/exit/kill/rt_sigaction), fork/wait/exit, basic signals, static ELF64 loading, initramfs, embedded /init → /bin/abi_test lifecycle, static musl test binary (`/bin/musl_test`, write-based). |
 
-Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user`, `make kernel-user`). QEMU/OVMF boot smoke is the next validation step; runtime behavior (SMP bring-up, timer handoff, ring3/syscall path) should be treated as unverified until executed on real/emulated hardware.
+Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user`, `make kernel-user`). The M2 runtime path was validated in QEMU/OVMF (SMP bring-up, ring3/syscall path, fork/wait/exit, basic signals, mmap/brk/mprotect/munmap, execve, and a static musl test binary). See `docs/M2.md` for the expected serial output and known limitations.
 
 ## Layout
 

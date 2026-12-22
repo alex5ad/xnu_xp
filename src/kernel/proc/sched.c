@@ -12,6 +12,7 @@ extern volatile uint64_t g_timer_ticks;
 extern uint64_t boot_stack_bottom[];
 extern uint64_t boot_stack_top[];
 extern uint64_t syscall_kernel_rsp;
+extern void *memset(void *dst, int c, size_t n);
 
 static struct task tasks[MAX_TASKS];
 static struct task *current_task;
@@ -33,6 +34,16 @@ static struct task *pick_next(void) {
     return idle_task;
 }
 
+/* wait4(pid) should switch directly to a runnable child instead of a
+ * leftover demo task; otherwise the waiter can appear hung. */
+static struct task *pick_runnable_pid(int pid) {
+    if (pid <= 0) return NULL;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_RUNNABLE && tasks[i].id == pid) return &tasks[i];
+    }
+    return NULL;
+}
+
 static void kernel_task_entry(void) {
     void (*entry)(void *);
     void *arg;
@@ -51,18 +62,14 @@ struct task *task_create_kernel(const char *name, void (*entry)(void *), void *a
 
     uint8_t *stack = (uint8_t *)kmalloc(KSTACK_SIZE);
     if (!stack) return NULL;
-    for (size_t i = 0; i < KSTACK_SIZE; i += 8) ((uint64_t *)stack)[i / 8] = 0;
+    memset(stack, 0, KSTACK_SIZE);
 
+    memset(t, 0, sizeof(*t));
     t->id = next_id++;
     t->state = TASK_RUNNABLE;
     t->kernel_stack_base = (uint64_t *)stack;
     t->kernel_stack_top = (uint64_t)stack + KSTACK_SIZE;
-    t->rsp = 0;
-    t->cr3 = 0;
-    t->user_rip = 0;
-    t->user_rsp = 0;
     t->irq_flags = 0x202; /* IF set, IOPL=0 */
-    t->wake_tick = 0;
     t->on_cpu = -1;
     for (size_t i = 0; i < sizeof(t->name) - 1 && name[i]; i++)
         t->name[i] = name[i];
@@ -80,20 +87,24 @@ struct task *task_create_kernel(const char *name, void (*entry)(void *), void *a
     return t;
 }
 
-struct task *task_create_user(const char *name, uint64_t entry, uint64_t user_stack, uint64_t cr3) {
+struct task *task_create_user(const char *name, uint64_t entry, uint64_t user_stack,
+                              uint64_t cr3) {
     struct task *t = task_create_kernel(name, (void (*)(void *))0, NULL);
     if (!t) return NULL;
 
     t->cr3 = cr3;
     t->user_rip = entry;
     t->user_rsp = user_stack;
+    t->user_rax = 0;
+    t->user_stack_top = user_stack;
 
     /* context_switch pops r15,r14,r13,r12,rbx,rbp then rets into rip.
-     * user_task_trampoline expects r12=entry, r13=user RSP, r14=user CR3. */
+     * user_task_trampoline expects r12=entry, r13=user RSP, r14=user CR3,
+     * rbx=initial user RAX. */
     uint64_t *sp = (uint64_t *)t->kernel_stack_top;
     *(--sp) = (uint64_t)user_task_trampoline;
     *(--sp) = 0;                    /* rbp */
-    *(--sp) = 0;                    /* rbx */
+    *(--sp) = 0;                    /* rbx: user RAX */
     *(--sp) = entry;                /* r12 */
     *(--sp) = user_stack;           /* r13 */
     *(--sp) = cr3;                  /* r14 */
@@ -105,7 +116,10 @@ struct task *task_create_user(const char *name, uint64_t entry, uint64_t user_st
 
 static void idle_fn(void *arg) {
     (void)arg;
-    for (;;) __asm__ volatile("sti; hlt");
+    for (;;) {
+        __asm__ volatile("sti; hlt");
+        sched_yield();
+    }
 }
 
 void sched_init(void) {
@@ -139,7 +153,7 @@ static void switch_to(struct task *prev, struct task *next, uint64_t flags) {
     if (prev->state == TASK_RUNNING) prev->state = TASK_RUNNABLE;
     prev->irq_flags = flags;
     next->state = TASK_RUNNING;
-    next->on_cpu = 0; /* M1: scheduler is BSP-local */
+    next->on_cpu = 0; /* M1/M2: scheduler is BSP-local */
     current_task = next;
     cpu_set_rsp0(next->kernel_stack_top);
     syscall_kernel_rsp = next->kernel_stack_top;
@@ -168,23 +182,59 @@ void sched_yield(void) {
     switch_to(prev, next, flags);
 }
 
-void sched_exit_current(void) {
+void sched_wake_task(struct task *t) {
+    if (!t || t == idle_task) return;
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    if (t->state == TASK_BLOCKED) {
+        t->state = TASK_RUNNABLE;
+        t->wake_tick = 0;
+    }
+    spin_unlock_irqrestore(&sched_lock, flags);
+}
+
+void sched_block_current(int wait_pid) {
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    struct task *t = current_task;
+    if (!t) { spin_unlock_irqrestore(&sched_lock, flags); return; }
+    t->wait_pid = wait_pid;
+    t->wake_tick = 0;
+    t->state = TASK_BLOCKED;
+    struct task *next = pick_runnable_pid(wait_pid);
+    if (!next) next = pick_next();
+    if (!next || next == t) next = idle_task;
+    switch_to(t, next, flags);
+}
+
+static void exit_current(int code) {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     struct task *prev = current_task;
     if (!prev) { spin_unlock_irqrestore(&sched_lock, flags); return; }
+    prev->exit_code = code;
     prev->state = TASK_ZOMBIE;
+
+    struct task *parent = prev->parent;
+    if (parent && parent->state == TASK_BLOCKED &&
+        (parent->wait_pid == 0 || parent->wait_pid == prev->id)) {
+        parent->state = TASK_RUNNABLE;
+        parent->wake_tick = 0;
+    }
+    if (parent) parent->sig.pending |= sigbit(SIGCHLD);
+
     struct task *next = pick_next();
     if (!next || next == prev) next = idle_task;
     switch_to(prev, next, flags);
     /* never returns */
 }
 
+void sched_exit_current(void) { exit_current(0); }
+void sched_exit_current_with_code(int code) { exit_current(code); }
+
 void sched_on_timer_tick(void) {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     uint64_t now = g_timer_ticks;
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *t = &tasks[i];
-        if (t->state == TASK_BLOCKED && now >= t->wake_tick) {
+        if (t->state == TASK_BLOCKED && t->wake_tick != 0 && now >= t->wake_tick) {
             t->state = TASK_RUNNABLE;
             t->wake_tick = 0;
         }

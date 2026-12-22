@@ -12,7 +12,7 @@
 #include <kernel/mutex.h>
 #include <kernel/slab.h>
 #include <kernel/elf.h>
-#include <kernel/usermode.h>
+#include <kernel/initramfs.h>
 
 void cpu_init(void);
 void idt_init(void);
@@ -21,7 +21,6 @@ void smp_init(uint64_t kernel_phys, uint64_t kernel_virt, uint64_t kernel_pml4_p
 void syscall_init(void);
 void cpu_set_rsp0(uint64_t rsp0);
 extern volatile uint64_t g_timer_ticks;
-extern uint64_t syscall_kernel_rsp;
 
 static void validate_bootinfo(struct bootinfo *bi) {
     if (bi == NULL) panic("bootinfo is NULL", 0);
@@ -48,41 +47,26 @@ static void task_b(void *arg) {
     }
 }
 
-/* objcopy symbol names depend on the input path; accept both common forms. */
-extern const uint8_t _binary_build_user_init_elf_start[] __attribute__((weak));
-extern const uint8_t _binary_build_user_init_elf_end[] __attribute__((weak));
-extern const uint8_t _binary____build_user_init_elf_start[] __attribute__((weak));
-extern const uint8_t _binary____build_user_init_elf_end[] __attribute__((weak));
-
 static void start_user_init(void) {
-    const uint8_t *start = NULL;
-    const uint8_t *end = NULL;
-
-    if (_binary_build_user_init_elf_start && _binary_build_user_init_elf_end) {
-        start = _binary_build_user_init_elf_start;
-        end = _binary_build_user_init_elf_end;
-    } else if (_binary____build_user_init_elf_start && _binary____build_user_init_elf_end) {
-        start = _binary____build_user_init_elf_start;
-        end = _binary____build_user_init_elf_end;
-    }
-    if (!start || !end || end <= start) return; /* no embedded init by default */
+    const uint8_t *image = NULL;
+    size_t size = 0;
+    if (!initramfs_lookup("/init", &image, &size)) return; /* M1-only kernel */
 
     struct elf_image img;
-    if (elf_load_user(start, (size_t)(end - start), &img) != 0)
+    if (elf_load_user(image, size, &img) != 0)
         panic("failed to load embedded /init", 0);
 
-    void *kstack = kmalloc(KSTACK_SIZE);
-    if (!kstack) panic("failed to allocate init kernel stack", 0);
-    uint64_t kstack_top = (uint64_t)kstack + KSTACK_SIZE;
-    syscall_kernel_rsp = kstack_top;
-    cpu_set_rsp0(kstack_top);
+    struct task *init = task_create_user("init", img.entry, img.user_stack_top,
+                                         img.pml4_phys);
+    if (!init) panic("failed to create /init task", 0);
+    init->brk_start = img.brk_start;
+    init->brk = img.brk_start;
+    init->brk_limit = img.brk_start + 4ULL * 1024 * 1024;
+    init->user_stack_top = img.user_stack_top;
 
-    struct task *cur = sched_current();
-    if (cur) cur->cr3 = img.pml4_phys;
-
-    serial_write("[boot] entering usermode /init\n");
-    __asm__ volatile("mov %0, %%cr3" :: "r"(img.pml4_phys) : "memory");
-    enter_usermode(img.entry, img.user_stack_top);
+    serial_write("[boot] queued /init pid=");
+    serial_write_dec64(init->id);
+    serial_write("\n");
 }
 
 void kmain(struct bootinfo *bi) {
@@ -196,8 +180,12 @@ void kmain(struct bootinfo *bi) {
     rwlock_wrlock(&test_rwlock); rwlock_wrunlock(&test_rwlock);
     serial_write("[test] mutex/rwlock paths ok\n");
 
-    start_user_init(); /* no-op unless an embedded /init ELF was linked in */
+    start_user_init(); /* no-op unless an embedded /init image was linked in */
+    sched_yield();     /* run the queued /init task before the idle halt */
 
     serial_write("[boot] M1 core kernel alive. Halting.\n");
-    for (;;) { __asm__ volatile("cli; hlt"); }
+    for (;;) {
+        __asm__ volatile("sti; hlt");
+        sched_yield();
+    }
 }

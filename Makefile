@@ -41,11 +41,14 @@ KERNEL_SRCS := \
 	src/kernel/arch/x86_64/usermode.S \
 	src/kernel/arch/x86_64/ap_trampoline.S \
 	src/kernel/exec/elf.c \
+	src/kernel/exec/initramfs.c \
 	src/kernel/mm/pmm.c \
 	src/kernel/mm/vmm.c \
 	src/kernel/mm/heap.c \
 	src/kernel/mm/slab.c \
 	src/kernel/proc/sched.c \
+	src/kernel/proc/process.c \
+	src/kernel/proc/signal.c \
 	src/kernel/proc/sync.c \
 	src/kernel/lib/string.c \
 	src/kernel/kmain.c
@@ -64,6 +67,11 @@ KERNEL_LINK_OBJS := $(KERNEL_OBJS) $(INIT_OBJ)
 else
 KERNEL_LINK_OBJS := $(KERNEL_OBJS)
 endif
+
+INITRAMFS_BIN := $(BUILD)/initramfs.bin
+ABI_TEST := $(BUILD)/user/abi_test.elf
+MUSL_CC ?=
+MUSL_TEST ?= $(BUILD)/user/musl_test.elf
 
 .PHONY: all clean dirs cert hooks kernel kernel-user user loader image image-user run
 
@@ -112,6 +120,8 @@ $(KERNEL): cert $(KERNEL_LINK_OBJS) $(KERNEL_CONFIG) src/kernel/arch/x86_64/link
 	$(LDLLD) -nostdlib -static -T src/kernel/arch/x86_64/linker.ld -o $@ $(KERNEL_LINK_OBJS)
 	@printf 'KERNEL %s\n' '$@'
 
+loader: $(LOADER)
+
 $(LOADER): cert $(BOOT_OBJS) | dirs
 	$(LDLLD) -flavor link -subsystem:efi_application -entry:efi_main -out:$@ $(BOOT_OBJS)
 	@printf 'LOADER %s\n' '$@'
@@ -125,10 +135,29 @@ kernel-user: cert
 image-user: cert
 	$(MAKE) WITH_USER_INIT=1 image
 
-$(BUILD)/user/init.elf:
+USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c \
+                  user/lib/syscall.S user/lib/libc_min.c \
+                  user/include/sys/syscall.h user/user.ld
+
+$(BUILD)/user/init.elf $(ABI_TEST): $(USER_ELF_SRCS) | dirs
 	$(MAKE) -C user
 
-$(BUILD)/initramfs.o: $(BUILD)/user/init.elf | dirs
+ifneq ($(MUSL_CC),)
+$(MUSL_TEST): user/apps/musl_test.c | dirs
+	$(MUSL_CC) -static -no-pie -o $@ $<
+endif
+
+$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) | dirs
+	@if [ -n "$(MUSL_CC)" ] && [ -f "$(MUSL_TEST)" ]; then \
+		python3 scripts/make_initramfs.py $@ \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/musl_test=$(MUSL_TEST); \
+	else \
+		rm -f "$(MUSL_TEST)"; \
+		python3 scripts/make_initramfs.py $@ \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST); \
+	fi
+
+$(BUILD)/initramfs.o: $(INITRAMFS_BIN) | dirs
 	$(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 $< $@
 
 image: all

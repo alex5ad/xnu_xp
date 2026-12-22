@@ -193,3 +193,155 @@ int vmm_user_range_valid(uint64_t cr3_phys, uint64_t va, uint64_t len, int write
     }
     return 1;
 }
+
+#define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
+#define PTE_FLAG_MASK (~PTE_ADDR_MASK)
+
+/* Return the final 4K PTE for a low-half user address, or NULL if unmapped. */
+static uint64_t *user_pt_entry(uint64_t *pml4, vaddr_t va) {
+    if (!pml4 || va >= 0x0000800000000000ULL) return NULL;
+    uint64_t e = pml4[pml4_i(va)];
+    if (!(e & PTE_PRESENT) || !(e & PTE_USER) || (e & PTE_PS)) return NULL;
+    uint64_t *pdpt = table_virt(e & PTE_ADDR_MASK);
+    e = pdpt[pdpt_i(va)];
+    if (!(e & PTE_PRESENT) || !(e & PTE_USER) || (e & PTE_PS)) return NULL;
+    uint64_t *pd = table_virt(e & PTE_ADDR_MASK);
+    e = pd[pd_i(va)];
+    if (!(e & PTE_PRESENT) || !(e & PTE_USER) || (e & PTE_PS)) return NULL;
+    uint64_t *pt = table_virt(e & PTE_ADDR_MASK);
+    return &pt[pt_i(va)];
+}
+
+/* Deep-copy one level of a user page table. level 4=PML4 ... 1=PT. */
+static int clone_table_level(uint64_t *src, uint64_t *dst, int level) {
+    uint64_t keep = PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_PWT | PTE_PCD | PTE_NX;
+    for (int i = 0; i < 512; i++) {
+        uint64_t e = src[i];
+        if (!(e & PTE_PRESENT)) continue;
+        if (level == 1) {
+            paddr_t old_pa = e & PTE_ADDR_MASK;
+            paddr_t new_pa = pmm_alloc_page();
+            if (!new_pa) return -1;
+            uint8_t *s = (uint8_t *)(hhdm + old_pa);
+            uint8_t *d = (uint8_t *)(hhdm + new_pa);
+            for (uint64_t j = 0; j < PAGE_SIZE; j++) d[j] = s[j];
+            dst[i] = new_pa | (e & PTE_FLAG_MASK);
+            continue;
+        }
+        if (e & PTE_PS) return -1; /* no huge-page user mappings in this subset */
+        paddr_t child = pmm_alloc_page();
+        if (!child) return -1;
+        dst[i] = child | (e & keep);
+        if (clone_table_level(table_virt(e & PTE_ADDR_MASK),
+                              table_virt(child), level - 1) != 0) return -1;
+    }
+    return 0;
+}
+
+uint64_t *vmm_clone_user_pml4(uint64_t *src_pml4) {
+    if (!src_pml4) return NULL;
+    paddr_t pml4_pa = pmm_alloc_page();
+    if (!pml4_pa) return NULL;
+    uint64_t *dst = table_virt(pml4_pa);
+
+    /* Entries 256..511 are shared kernel mappings; do not clone/free them. */
+    for (int i = 0; i < 256; i++) {
+        uint64_t e = src_pml4[i];
+        if (!(e & PTE_PRESENT)) continue;
+        if (e & PTE_PS) return NULL;
+        paddr_t child = pmm_alloc_page();
+        if (!child) return NULL;
+        dst[i] = child | (e & (PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_PWT | PTE_PCD | PTE_NX));
+        if (clone_table_level(table_virt(e & PTE_ADDR_MASK),
+                              table_virt(child), 3) != 0) return NULL;
+    }
+    for (int i = 256; i < 512; i++) dst[i] = src_pml4[i];
+    return dst;
+}
+
+static void destroy_table_level(uint64_t *table, int level) {
+    for (int i = 0; i < 512; i++) {
+        uint64_t e = table[i];
+        if (!(e & PTE_PRESENT)) continue;
+        if (level == 1) {
+            pmm_free_page(e & PTE_ADDR_MASK);
+            continue;
+        }
+        if (e & PTE_PS) continue; /* never free a huge backing page here */
+        destroy_table_level(table_virt(e & PTE_ADDR_MASK), level - 1);
+        pmm_free_page(e & PTE_ADDR_MASK);
+    }
+}
+
+void vmm_destroy_user_pml4(uint64_t *pml4) {
+    if (!pml4) return;
+    for (int i = 0; i < 256; i++) {
+        uint64_t e = pml4[i];
+        if (!(e & PTE_PRESENT) || (e & PTE_PS)) continue;
+        destroy_table_level(table_virt(e & PTE_ADDR_MASK), 3);
+        pmm_free_page(e & PTE_ADDR_MASK);
+    }
+    pmm_free_page(vmm_virt_to_phys(pml4));
+}
+
+int vmm_map_user_page(uint64_t *pml4, vaddr_t va, uint64_t flags) {
+    paddr_t pa = pmm_alloc_page();
+    if (!pa) return -1;
+    vmm_map_page(pml4, va, pa, flags | PTE_USER | PTE_PRESENT);
+    return 0;
+}
+
+int vmm_unmap_user_page(uint64_t *pml4, vaddr_t va) {
+    uint64_t *pte = user_pt_entry(pml4, va);
+    if (!pte) return -1;
+    pmm_free_page(*pte & PTE_ADDR_MASK);
+    *pte = 0;
+    __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+    return 0;
+}
+
+int vmm_protect_user_range(uint64_t *pml4, vaddr_t va, uint64_t len, uint64_t flags) {
+    if (!len || va > UINT64_MAX - len) return -1;
+    uint64_t end = va + len;
+    for (uint64_t addr = va & PAGE_MASK; addr < end; addr += PAGE_SIZE) {
+        uint64_t *pte = user_pt_entry(pml4, addr);
+        if (!pte) return -1;
+        *pte = (*pte & PTE_ADDR_MASK) | flags | PTE_PRESENT | PTE_USER;
+        __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
+    }
+    return 0;
+}
+
+paddr_t vmm_user_va_to_phys(uint64_t *pml4, vaddr_t va) {
+    uint64_t *pte = user_pt_entry(pml4, va);
+    if (!pte) return 0;
+    return (*pte & PTE_ADDR_MASK) | (va & ~PAGE_MASK);
+}
+
+int vmm_copy_to_user(uint64_t *pml4, vaddr_t va, const void *src, size_t len) {
+    const uint8_t *s = (const uint8_t *)src;
+    while (len) {
+        paddr_t pa = vmm_user_va_to_phys(pml4, va);
+        if (!pa) return -1;
+        size_t chunk = PAGE_SIZE - (size_t)(va & ~PAGE_MASK);
+        if (chunk > len) chunk = len;
+        uint8_t *d = (uint8_t *)(hhdm + pa);
+        for (size_t i = 0; i < chunk; i++) d[i] = s[i];
+        va += chunk; s += chunk; len -= chunk;
+    }
+    return 0;
+}
+
+int vmm_copy_from_user(uint64_t *pml4, vaddr_t va, void *dst, size_t len) {
+    uint8_t *d = (uint8_t *)dst;
+    while (len) {
+        paddr_t pa = vmm_user_va_to_phys(pml4, va);
+        if (!pa) return -1;
+        size_t chunk = PAGE_SIZE - (size_t)(va & ~PAGE_MASK);
+        if (chunk > len) chunk = len;
+        uint8_t *s = (uint8_t *)(hhdm + pa);
+        for (size_t i = 0; i < chunk; i++) d[i] = s[i];
+        va += chunk; d += chunk; len -= chunk;
+    }
+    return 0;
+}

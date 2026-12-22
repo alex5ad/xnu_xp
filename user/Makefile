@@ -12,14 +12,20 @@ CFLAGS := --target=x86_64-unknown-none-elf -ffreestanding -fno-stack-protector \
 CXXFLAGS := $(CFLAGS) -std=c++17 -fno-exceptions -fno-rtti \
 	-fno-objc-arc -fobjc-runtime=gcc
 
-OBJS := \
+INIT_OBJS := \
 	$(BUILD)/crt/crt0.o \
 	$(BUILD)/lib/syscall.o \
 	$(BUILD)/lib/libc_min.o \
 	$(BUILD)/apps/init.o
 
+ABI_OBJS := \
+	$(BUILD)/crt/crt0.o \
+	$(BUILD)/lib/syscall.o \
+	$(BUILD)/lib/libc_min.o \
+	$(BUILD)/apps/abi_test.o
+
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -36,8 +42,14 @@ $(BUILD)/lib/libc_min.o: lib/libc_min.c | dirs
 $(BUILD)/apps/init.o: apps/init.mm | dirs
 	$(CLANGXX) $(CXXFLAGS) -x objective-c++ -c $< -o $@
 
-$(BUILD)/init.elf: $(OBJS) user.ld | dirs
-	$(LD) -nostdlib -static -T user.ld -o $@ $(OBJS)
+$(BUILD)/apps/abi_test.o: apps/abi_test.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
+
+$(BUILD)/abi_test.elf: $(ABI_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(ABI_OBJS)
 
 clean:
 	rm -rf $(BUILD)

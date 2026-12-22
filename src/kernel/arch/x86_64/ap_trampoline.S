@@ -18,38 +18,23 @@ __ap_trampoline_start:
     mov ss, ax
     mov sp, 0x7000
 
-    mov dx, 0x3F8
-    mov al, 'A'
-    out dx, al
-
     lgdt [0x8100]                   /* patched GDTR at 0x8000+0x100 */
-    mov al, 'G'
-    out dx, al
 
     mov eax, cr4
     or  eax, 0x20                   /* CR4.PAE */
     mov cr4, eax
-    mov al, '4'
-    out dx, al
 
     mov ecx, 0xC0000080             /* IA32_EFER */
     rdmsr
-    or  eax, 0x100                  /* EFER.LME */
+    or  eax, 0x900                  /* EFER.LME | EFER.NXE */
     wrmsr
-    mov dx, 0x3F8                   /* RDMSR clobbered EDX */
-    mov al, 'E'
-    out dx, al
 
     mov eax, [0x8110]               /* patched kernel PML4 physical */
     mov cr3, eax
-    mov al, '3'
-    out dx, al
 
     mov eax, cr0
     or  eax, 0x80000001             /* PG | PE */
     mov cr0, eax
-    mov al, 'P'
-    out dx, al
 
     /* Far jmp with 32-bit operand size: selector 0x08 (64-bit kernel code). */
     .byte 0x66, 0xEA
@@ -59,9 +44,6 @@ __ap_trampoline_start:
 .code64
 .global __ap_long_mode
 __ap_long_mode:
-    mov dx, 0x3F8
-    mov al, 'L'
-    out dx, al
     mov ax, 0x10
     mov ds, ax
     mov es, ax

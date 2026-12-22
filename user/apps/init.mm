@@ -3,6 +3,7 @@ extern "C" {
     void exit(int status);
     int getpid(void);
     unsigned long strlen(const char *s);
+    long execve(const char *path, char *const argv[], char *const envp[]);
 }
 
 static void puts1(const char *s) {
@@ -26,6 +27,10 @@ extern "C" int main(int argc, char **argv) {
     (void)getpid();
     puts1("[init] pid=1\n");
 
-    exit(0);
-    return 0;
+    char init_path[] = "/bin/abi_test";
+    char *init_argv[] = {init_path, 0};
+    (void)execve(init_path, init_argv, 0);
+    puts1("[init] execve failed\n");
+    exit(1);
+    return 1;
 }

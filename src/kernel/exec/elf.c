@@ -12,6 +12,10 @@
 #define PF_W 2u
 #define PF_R 4u
 
+/* Linux x86_64 auxv tags used by static ELF startup. */
+#define AT_NULL 0
+#define AT_PAGESZ 6
+
 typedef struct __attribute__((packed)) {
     unsigned char e_ident[16];
     uint16_t e_type;
@@ -42,6 +46,7 @@ typedef struct __attribute__((packed)) {
 
 extern void *memcpy(void *dst, const void *src, size_t n);
 extern void *memset(void *dst, int c, size_t n);
+extern size_t strlen(const char *s);
 
 static uint64_t flags_for(uint32_t pf) {
     uint64_t f = PTE_USER;
@@ -51,8 +56,29 @@ static uint64_t flags_for(uint32_t pf) {
     return f;
 }
 
-int elf_load_user(const void *image, size_t size, struct elf_image *out) {
-    if (!image || !out || size < sizeof(Elf64_Ehdr)) return -1;
+/* Linux puts argc, argv[], envp[] and auxv at the top of the user stack. */
+static uint64_t setup_initial_stack(uint64_t *pml4, uint64_t stack_top,
+                                    const char *program_name) {
+    size_t name_len = strlen(program_name) + 1;
+    uint64_t name_va = stack_top - 128;
+    if (vmm_copy_to_user(pml4, name_va, program_name, name_len) != 0) return 0;
+
+    uint64_t words[] = {
+        1,                 /* argc */
+        name_va,           /* argv[0] */
+        0,                 /* argv terminator */
+        0,                 /* envp terminator */
+        AT_PAGESZ, PAGE_SIZE,
+        AT_NULL, 0
+    };
+    uint64_t rsp = stack_top - sizeof(words);
+    if (vmm_copy_to_user(pml4, rsp, words, sizeof(words)) != 0) return 0;
+    return rsp;
+}
+
+int elf_load_user_into(uint64_t *pml4, const void *image, size_t size,
+                       struct elf_image *out) {
+    if (!pml4 || !image || !out || size < sizeof(Elf64_Ehdr)) return -1;
 
     const uint8_t *bytes = (const uint8_t *)image;
     const Elf64_Ehdr *eh = (const Elf64_Ehdr *)bytes;
@@ -66,8 +92,8 @@ int elf_load_user(const void *image, size_t size, struct elf_image *out) {
     uint64_t ph_end = eh->e_phoff + (uint64_t)eh->e_phnum * eh->e_phentsize;
     if (ph_end < eh->e_phoff || ph_end > size) return -1;
 
-    uint64_t *pml4 = vmm_new_user_pml4();
-    if (!pml4) return -1;
+    uint64_t bias = (eh->e_type == ET_DYN) ? 0x0000000000400000ULL : 0;
+    uint64_t image_end = 0;
 
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const Elf64_Phdr *ph = (const Elf64_Phdr *)(bytes + eh->e_phoff +
@@ -77,38 +103,64 @@ int elf_load_user(const void *image, size_t size, struct elf_image *out) {
         if (ph->p_filesz && ph->p_offset > size) return -1;
         if (ph->p_filesz > size - ph->p_offset) return -1;
 
-        uint64_t file_end = ph->p_vaddr + ph->p_filesz;
-        uint64_t va_start = align_down(ph->p_vaddr, PAGE_SIZE);
-        uint64_t va_end = align_up(ph->p_vaddr + ph->p_memsz, PAGE_SIZE);
+        uint64_t seg_va = ph->p_vaddr + bias;
+        uint64_t file_end = seg_va + ph->p_filesz;
+        uint64_t mem_end = seg_va + ph->p_memsz;
+        if (mem_end >= 0x0000800000000000ULL) return -1;
+        if (mem_end > image_end) image_end = mem_end;
+
+        uint64_t va_start = align_down(seg_va, PAGE_SIZE);
+        uint64_t va_end = align_up(mem_end, PAGE_SIZE);
+        uint64_t flags = flags_for(ph->p_flags);
 
         for (uint64_t va = va_start; va < va_end; va += PAGE_SIZE) {
-            paddr_t pa = pmm_alloc_page();
-            if (!pa) return -1;
+            paddr_t pa = vmm_user_va_to_phys(pml4, va);
+            int reused = (pa != 0);
+            if (!reused) {
+                pa = pmm_alloc_page();
+                if (!pa) return -1;
+            }
+            pa &= PAGE_MASK;
+            vmm_map_page_in(pml4, va, pa, flags);
             uint8_t *dst = (uint8_t *)(HHDM_BASE + pa);
-            memset(dst, 0, PAGE_SIZE);
 
-            uint64_t copy_start = ph->p_vaddr > va ? ph->p_vaddr : va;
+            if (!reused) memset(dst, 0, PAGE_SIZE);
+
+            uint64_t copy_start = seg_va > va ? seg_va : va;
             uint64_t copy_end = file_end < va + PAGE_SIZE ? file_end : va + PAGE_SIZE;
             if (copy_end > copy_start) {
-                uint64_t off = ph->p_offset + (copy_start - ph->p_vaddr);
-                memcpy(dst + (copy_start - va), bytes + off, (size_t)(copy_end - copy_start));
+                uint64_t off = ph->p_offset + (copy_start - seg_va);
+                memcpy(dst + (copy_start - va), bytes + off,
+                       (size_t)(copy_end - copy_start));
             }
 
-            vmm_map_page_in(pml4, va, pa, flags_for(ph->p_flags));
+            uint64_t zero_start = file_end > va ? file_end : va;
+            uint64_t zero_end = mem_end < va + PAGE_SIZE ? mem_end : va + PAGE_SIZE;
+            if (zero_end > zero_start) {
+                memset(dst + (zero_start - va), 0, (size_t)(zero_end - zero_start));
+            }
         }
     }
 
-    /* Fixed 16 KiB user stack at the top of the low half. */
     uint64_t stack_top = 0x00007FFFFFF00000ULL;
-    for (int i = 0; i < 4; i++) {
-        paddr_t pa = pmm_alloc_page();
-        if (!pa) return -1;
+    for (int i = 0; i < 16; i++) {
         uint64_t va = stack_top - (uint64_t)(i + 1) * PAGE_SIZE;
-        vmm_map_page_in(pml4, va, pa, PTE_USER | PTE_WRITE | PTE_NX);
+        if (vmm_map_user_page(pml4, va, PTE_WRITE | PTE_NX) != 0) return -1;
     }
 
-    out->entry = eh->e_entry;
-    out->user_stack_top = stack_top - 16; /* argc=0, argv=NULL, both in-page */
+    uint64_t initial_rsp = setup_initial_stack(pml4, stack_top, "/init");
+    if (!initial_rsp) return -1;
+
+    out->entry = eh->e_entry + bias;
+    out->user_stack_top = initial_rsp;
+    out->brk_start = align_up(image_end, PAGE_SIZE);
+    return 0;
+}
+
+int elf_load_user(const void *image, size_t size, struct elf_image *out) {
+    uint64_t *pml4 = vmm_new_user_pml4();
+    if (!pml4) return -1;
+    if (elf_load_user_into(pml4, image, size, out) != 0) return -1;
     out->pml4_phys = vmm_virt_to_phys(pml4);
 
     serial_write("[elf] user image loaded entry=");

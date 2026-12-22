@@ -145,15 +145,11 @@ void smp_init(uint64_t kphys, uint64_t kvirt, uint64_t pml4_phys) {
 
         expected++;
         uint32_t count_before = ap_online_count;
-        serial_write("[smp] start apic="); serial_write_dec64(apic);
-        serial_write(" tick="); serial_write_dec64(g_timer_ticks); serial_write("\n");
         lapic_send_init(apic);
         delay_ticks(10);
-        serial_write("[smp] init done tick="); serial_write_dec64(g_timer_ticks); serial_write("\n");
         lapic_send_sipi(apic, AP_TRAMPOLINE_VECTOR);
         delay_ticks(1);
         lapic_send_sipi(apic, AP_TRAMPOLINE_VECTOR);
-        serial_write("[smp] sipi sent tick="); serial_write_dec64(g_timer_ticks); serial_write("\n");
 
         uint64_t deadline = g_timer_ticks + 100;
         while (ap_online_count == count_before && g_timer_ticks < deadline)

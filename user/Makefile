@@ -63,9 +63,13 @@ ENV_OBJS := \
 MKDIR_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/mkdir.o
 RM_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/rm.o
 TOUCH_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/touch.o
+PWD_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/pwd.o
+UNAME_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/uname.o
+TRUE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/true.o
+FALSE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/false.o
 
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -112,6 +116,18 @@ $(BUILD)/apps/rm.o: apps/rm.c | dirs
 $(BUILD)/apps/touch.o: apps/touch.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/apps/pwd.o: apps/pwd.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/uname.o: apps/uname.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/true.o: apps/true.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/false.o: apps/false.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
 
@@ -144,6 +160,18 @@ $(BUILD)/rm.elf: $(RM_OBJS) user.ld | dirs
 
 $(BUILD)/touch.elf: $(TOUCH_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(TOUCH_OBJS)
+
+$(BUILD)/pwd.elf: $(PWD_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(PWD_OBJS)
+
+$(BUILD)/uname.elf: $(UNAME_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(UNAME_OBJS)
+
+$(BUILD)/true.elf: $(TRUE_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(TRUE_OBJS)
+
+$(BUILD)/false.elf: $(FALSE_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(FALSE_OBJS)
 
 clean:
 	rm -rf $(BUILD)

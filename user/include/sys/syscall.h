@@ -5,6 +5,10 @@ extern "C" {
 #endif
 
 extern int errno;
+unsigned long strlen(const char *s);
+void *memcpy(void *d, const void *s, unsigned long n);
+void *memset(void *d, int c, unsigned long n);
+int memcmp(const void *a, const void *b, unsigned long n);
 char *getenv(const char *name);
 int setenv(const char *name, const char *value, int overwrite);
 int putenv(char *s);

@@ -12,6 +12,10 @@ extern size_t strlen(const char *s);
 #define ENOMEM 12
 #define EINVAL 22
 #define ENOTDIR 20
+#define EEXIST 17
+#define ENOSPC 28
+#define EROFS 30
+#define EISDIR 21
 
 struct fat_mount {
     struct blkdev blk;
@@ -29,7 +33,10 @@ struct fat_mount {
 
 struct fat_handle {
     uint32_t first_cluster;
+    uint32_t dir_cluster;     /* cluster of containing directory */
+    uint32_t dirent_off;      /* byte offset of 32-byte dirent in dir */
     uint64_t size;
+    int is_dir;
 };
 
 static uint16_t rd16(const unsigned char *p) {
@@ -42,6 +49,10 @@ static uint32_t rd32(const unsigned char *p) {
 static uint64_t rd64(const unsigned char *p) {
     return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
 }
+
+static void wr16(unsigned char *p, uint16_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); }
+static void wr32(unsigned char *p, uint32_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); p[2]=(uint8_t)(v>>16); p[3]=(uint8_t)(v>>24); }
+
 
 static int str_eq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -73,21 +84,59 @@ static int fat_read_sector(struct fat_mount *fm, uint64_t lba, void *buf) {
     return fm->blk.read(&fm->blk, lba, 1, buf) == 0 ? 0 : -EIO;
 }
 
-static uint32_t fat_next_cluster(struct fat_mount *fm, uint32_t cluster) {
-    uint64_t fat_byte = (uint64_t)cluster * 4;
-    uint64_t lba = fm->fat_start + fat_byte / 512;
-    uint32_t off = (uint32_t)(fat_byte % 512);
-    if (!fm->fat_cache_valid || fm->fat_cache_lba != lba) {
-        if (fat_read_sector(fm, lba, fm->fat_cache) != 0) return 0x0FFFFFFF;
-        fm->fat_cache_lba = lba;
-        fm->fat_cache_valid = 1;
-    }
-    return rd32(fm->fat_cache + off) & 0x0FFFFFFFu;
-}
-
 static uint64_t cluster_lba(struct fat_mount *fm, uint32_t cluster) {
     return fm->data_start + (uint64_t)(cluster - 2) * fm->sectors_per_cluster;
 }
+static int fat_write_sector(struct fat_mount *fm, uint64_t lba, const void *buf) {
+    return fm->blk.write(&fm->blk, lba, 1, buf) == 0 ? 0 : -EIO;
+}
+
+static uint32_t fat_get_entry(struct fat_mount *fm, uint32_t cluster) {
+    uint64_t fat_byte = (uint64_t)cluster * 4;
+    uint64_t lba = fm->fat_start + fat_byte / 512;
+    uint32_t off = (uint32_t)(fat_byte % 512);
+    unsigned char sec[512];
+    if (fat_read_sector(fm, lba, sec) != 0) return 0x0FFFFFFFu;
+    return rd32(sec + off) & 0x0FFFFFFFu;
+}
+
+static int fat_set_entry(struct fat_mount *fm, uint32_t cluster, uint32_t val) {
+    uint64_t fat_byte = (uint64_t)cluster * 4;
+    uint64_t lba = fm->fat_start + fat_byte / 512;
+    uint32_t off = (uint32_t)(fat_byte % 512);
+    unsigned char sec[512];
+    if (fat_read_sector(fm, lba, sec) != 0) return -EIO;
+    uint32_t cur = rd32(sec + off);
+    wr32(sec + off, (cur & 0xF0000000u) | (val & 0x0FFFFFFFu));
+    if (fat_write_sector(fm, lba, sec) != 0) return -EIO;
+    /* mirror to second FAT */
+    uint64_t rel = lba - fm->fat_start;
+    if (rel < fm->fat_size) (void)fat_write_sector(fm, fm->fat_start + fm->fat_size + rel, sec);
+    return 0;
+}
+
+static uint32_t fat_alloc_cluster(struct fat_mount *fm) {
+    uint32_t max_entries = fm->fat_size * 128;
+    if (max_entries > 32768) max_entries = 32768;
+    for (uint32_t c = 2; c < max_entries; c++) {
+        uint32_t v = fat_get_entry(fm, c);
+        if (v == 0) {
+            if (fat_set_entry(fm, c, 0x0FFFFFF8u) != 0) return 0;
+            unsigned char zero[512]; memset(zero, 0, sizeof(zero));
+            uint64_t lba = cluster_lba(fm, c);
+            for (uint32_t s = 0; s < fm->sectors_per_cluster; s++)
+                (void)fat_write_sector(fm, lba + s, zero);
+            return c;
+        }
+    }
+    return 0;
+}
+
+
+static uint32_t fat_next_cluster(struct fat_mount *fm, uint32_t cluster) {
+    return fat_get_entry(fm, cluster);
+}
+
 
 /* Read `len` bytes of a file/dir chain starting at byte offset `pos`. */
 static int fat_read_chain(struct fat_mount *fm, uint32_t first_cluster,
@@ -133,11 +182,11 @@ struct fat_dirent {
 
 /* Iterate entries of the directory chain at first_cluster. */
 static int fat_scan_dir(struct fat_mount *fm, uint32_t first_cluster,
-                        int (*cb)(void *ctx, const struct fat_dirent *e),
+                        int (*cb)(void *ctx, const struct fat_dirent *e, uint32_t off),
                         void *ctx) {
     uint32_t cluster_bytes = fm->sectors_per_cluster * 512;
-    uint32_t entries_per_cluster = cluster_bytes / 32;
     uint32_t cur = first_cluster;
+    uint32_t chain_off = 0;
     unsigned char sec[512];
     for (;;) {
         for (uint32_t s = 0; s < fm->sectors_per_cluster; s++) {
@@ -145,6 +194,7 @@ static int fat_scan_dir(struct fat_mount *fm, uint32_t first_cluster,
                 return -EIO;
             for (int e = 0; e < 16; e++) {
                 const unsigned char *en = sec + e * 32;
+                uint32_t off = chain_off + s * 512 + (uint32_t)e * 32;
                 if (en[0] == 0x00) return 0;       /* end of directory */
                 if (en[0] == 0xE5) continue;       /* deleted */
                 if (en[11] == 0x0F) continue;      /* LFN fragment */
@@ -153,12 +203,12 @@ static int fat_scan_dir(struct fat_mount *fm, uint32_t first_cluster,
                 de.attr = en[11];
                 de.first_cluster = ((uint32_t)rd16(en + 20) << 16) | rd16(en + 26);
                 de.size = rd32(en + 28);
-                if (cb(ctx, &de) != 0) return 0;
+                if (cb(ctx, &de, off) != 0) return 0;
             }
         }
+        chain_off += cluster_bytes;
         cur = fat_next_cluster(fm, cur);
         if (cur >= 0x0FFFFFF8u) break;
-        (void)entries_per_cluster;
     }
     return 0;
 }
@@ -166,16 +216,85 @@ static int fat_scan_dir(struct fat_mount *fm, uint32_t first_cluster,
 struct find_ctx {
     const char *want;
     struct fat_dirent found;
+    uint32_t off;
     int hit;
 };
 
-static int find_cb(void *vctx, const struct fat_dirent *e) {
+static int find_cb(void *vctx, const struct fat_dirent *e, uint32_t off) {
     struct find_ctx *c = (struct find_ctx *)vctx;
     if (name_eq_ci(e->name, c->want)) {
         c->found = *e;
+        c->off = off;
         c->hit = 1;
         return 1;
     }
+    return 0;
+}
+
+
+static int fat_write_chain(struct fat_mount *fm, uint32_t first_cluster,
+                           uint64_t pos, const void *buf, size_t len, size_t *out) {
+    const unsigned char *src = (const unsigned char *)buf;
+    uint32_t cluster_bytes = fm->sectors_per_cluster * 512;
+    uint32_t cur = first_cluster;
+    uint64_t skip_clusters = pos / cluster_bytes;
+    for (uint64_t i = 0; i < skip_clusters; i++) {
+        uint32_t next = fat_next_cluster(fm, cur);
+        if (next >= 0x0FFFFFF8u) { *out = 0; return 0; }
+        cur = next;
+    }
+    uint32_t in_cluster = (uint32_t)(pos % cluster_bytes);
+    size_t done = 0;
+    unsigned char sec[512];
+    while (len > 0) {
+        uint32_t sec_in_cluster = in_cluster / 512;
+        uint32_t sec_off = in_cluster % 512;
+        uint64_t lba = cluster_lba(fm, cur) + sec_in_cluster;
+        size_t n = 512 - sec_off;
+        if (n > len) n = len;
+        if (sec_off == 0 && n == 512) {
+            if (fat_write_sector(fm, lba, src + done) != 0) return -EIO;
+        } else {
+            if (fat_read_sector(fm, lba, sec) != 0) return -EIO;
+            memcpy(sec + sec_off, src + done, n);
+            if (fat_write_sector(fm, lba, sec) != 0) return -EIO;
+        }
+        done += n;
+        len -= n;
+        in_cluster += (uint32_t)n;
+        if (in_cluster >= cluster_bytes) {
+            in_cluster = 0;
+            uint32_t next = fat_next_cluster(fm, cur);
+            if (next >= 0x0FFFFFF8u) break; /* no more clusters allocated */
+            cur = next;
+        }
+    }
+    *out = done;
+    return 0;
+}
+
+static int fat_update_dirent_size(struct fat_mount *fm, struct fat_handle *h, uint32_t new_size, uint32_t first_cluster) {
+    if (h->dir_cluster == 0) return -EINVAL;
+    unsigned char sec[512];
+    uint64_t dir_lba_base = cluster_lba(fm, h->dir_cluster);
+    /* dirent_off is byte offset from start of directory chain */
+    uint32_t cluster_bytes = fm->sectors_per_cluster * 512;
+    uint32_t cluster = h->dir_cluster;
+    uint64_t off = h->dirent_off;
+    while (off >= cluster_bytes) {
+        uint32_t next = fat_next_cluster(fm, cluster);
+        if (next >= 0x0FFFFFF8u) return -EIO;
+        cluster = next;
+        off -= cluster_bytes;
+    }
+    uint64_t lba = cluster_lba(fm, cluster) + (off / 512);
+    uint32_t within = (uint32_t)(off % 512);
+    if (fat_read_sector(fm, lba, sec) != 0) return -EIO;
+    wr32(sec + within + 28, new_size);
+    wr16(sec + within + 20, (uint16_t)(first_cluster >> 16));
+    wr16(sec + within + 26, (uint16_t)(first_cluster & 0xFFFF));
+    if (fat_write_sector(fm, lba, sec) != 0) return -EIO;
+    (void)dir_lba_base;
     return 0;
 }
 
@@ -192,8 +311,52 @@ static int fat_read(struct file *f, void *buf, size_t len, size_t *out) {
 }
 
 static int fat_write(struct file *f, const void *buf, size_t len, size_t *out) {
-    (void)f; (void)buf; (void)len; (void)out;
-    return -30; /* -EROFS: FAT32 is mounted read-only in this increment */
+    struct fat_handle *h = (struct fat_handle *)f->ino->data;
+    struct fat_mount *fm = (struct fat_mount *)f->ino->mnt->data;
+    if (!h || h->is_dir) return -EISDIR;
+    if (f->pos > h->size) { *out = 0; return -EINVAL; }
+    uint32_t cluster_bytes = fm->sectors_per_cluster * 512;
+
+    /* Ensure cluster chain covers up to pos+len (minimal growth). */
+    uint64_t max_pos = f->pos + (uint64_t)len;
+    if (h->first_cluster < 2 && len > 0) {
+        uint32_t nc = fat_alloc_cluster(fm);
+        if (nc == 0) { *out = 0; return -ENOSPC; }
+        h->first_cluster = nc;
+        f->ino->size = h->size;
+        (void)fat_update_dirent_size(fm, h, (uint32_t)h->size, h->first_cluster);
+    }
+    /* walk to end of chain, extending as needed */
+    if (h->first_cluster >= 2) {
+        uint32_t cur = h->first_cluster;
+        uint32_t clusters = 1;
+        while (1) {
+            uint32_t next = fat_next_cluster(fm, cur);
+            if (next >= 0x0FFFFFF8u) break;
+            cur = next; clusters++;
+            if (clusters > 65536) break;
+        }
+        while ((uint64_t)clusters * cluster_bytes < max_pos) {
+            uint32_t nc = fat_alloc_cluster(fm);
+            if (nc == 0) break;
+            (void)fat_set_entry(fm, cur, nc);
+            cur = nc;
+            clusters++;
+        }
+        uint64_t capacity = (uint64_t)clusters * cluster_bytes;
+        if (max_pos > capacity) len = (size_t)(capacity - (uint64_t)f->pos);
+    }
+    if (len == 0) { *out = 0; return 0; }
+    int rc = fat_write_chain(fm, h->first_cluster, f->pos, buf, len, out);
+    if (rc == 0) {
+        f->pos += *out;
+        if (f->pos > h->size) {
+            h->size = f->pos;
+            f->ino->size = h->size;
+        }
+        (void)fat_update_dirent_size(fm, h, (uint32_t)h->size, h->first_cluster);
+    }
+    return rc;
 }
 
 struct readdir_ctx {
@@ -201,7 +364,7 @@ struct readdir_ctx {
     void *ctx;
 };
 
-static int readdir_cb(void *vctx, const struct fat_dirent *e) {
+static int readdir_cb(void *vctx, const struct fat_dirent *e, uint32_t off) { (void)off;
     struct readdir_ctx *c = (struct readdir_ctx *)vctx;
     uint8_t t = (e->attr & 0x10) ? DT_DIR : DT_REG;
     return c->cb(c->ctx, e->name, 5000 + e->first_cluster, t);
@@ -221,11 +384,22 @@ static void fat_destroy(struct inode *ino) {
     kfree(ino);
 }
 
+static int fat_truncate(struct inode *ino, uint64_t size) {
+    struct fat_handle *h = (struct fat_handle *)ino->data;
+    struct fat_mount *fm = (struct fat_mount *)ino->mnt->data;
+    if (!h) return -EINVAL;
+    if (size > 0xFFFFFFFFULL) return -EINVAL;
+    /* Minimal: support truncate-to-zero (and no-op shrink/grow metadata-only). */
+    h->size = size;
+    ino->size = size;
+    return fat_update_dirent_size(fm, h, (uint32_t)size, h->first_cluster);
+}
+
 static const struct inode_ops fat_file_ops = {
     .read = fat_read,
     .write = fat_write,
     .readdir = NULL,
-    .truncate = NULL,
+    .truncate = fat_truncate,
     .llseek = NULL,
     .release = NULL,
     .destroy = fat_destroy,
@@ -233,7 +407,7 @@ static const struct inode_ops fat_file_ops = {
 
 static const struct inode_ops fat_dir_ops = {
     .read = NULL,
-    .write = fat_write,
+    .write = NULL,
     .readdir = fat_readdir,
     .truncate = NULL,
     .llseek = NULL,
@@ -241,15 +415,18 @@ static const struct inode_ops fat_dir_ops = {
     .destroy = fat_destroy,
 };
 
-static struct inode *fat_mk_inode(struct mount *mnt, const struct fat_dirent *e) {
+static struct inode *fat_mk_inode(struct mount *mnt, const struct fat_dirent *e,
+                                   uint32_t dir_cluster, uint32_t dirent_off) {
     struct fat_handle *h = (struct fat_handle *)kmalloc(sizeof(*h));
     if (!h) return NULL;
     h->first_cluster = e ? e->first_cluster : ((struct fat_mount *)mnt->data)->root_cluster;
     h->size = e ? e->size : 0;
-    int is_dir = e ? (e->attr & 0x10) != 0 : 1;
-    return inode_new(is_dir ? INODE_DIR : INODE_FILE,
-                     is_dir ? 0755 : 0555, is_dir ? 0 : h->size, 0,
-                     is_dir ? &fat_dir_ops : &fat_file_ops, h, mnt, 0);
+    h->dir_cluster = dir_cluster;
+    h->dirent_off = dirent_off;
+    h->is_dir = e ? (e->attr & 0x10) != 0 : 1;
+    return inode_new(h->is_dir ? INODE_DIR : INODE_FILE,
+                     h->is_dir ? 0755 : 0644, h->is_dir ? 0 : h->size, 0,
+                     h->is_dir ? &fat_dir_ops : &fat_file_ops, h, mnt, 0);
 }
 
 static struct inode *fat_lookup(struct mount *mnt, const char *rel,
@@ -257,7 +434,7 @@ static struct inode *fat_lookup(struct mount *mnt, const char *rel,
     (void)create; (void)mode;
     struct fat_mount *fm = (struct fat_mount *)mnt->data;
     if (!rel || !rel[0] || str_eq(rel, "/")) {
-        return fat_mk_inode(mnt, NULL);
+        return fat_mk_inode(mnt, NULL, 0, 0);
     }
     /* Walk components from the root directory. */
     uint32_t dir_cluster = fm->root_cluster;
@@ -276,7 +453,7 @@ static struct inode *fat_lookup(struct mount *mnt, const char *rel,
         fc.want = comp;
         if (fat_scan_dir(fm, dir_cluster, find_cb, &fc) != 0) return NULL;
         if (!fc.hit) return NULL;
-        if (last) return fat_mk_inode(mnt, &fc.found);
+        if (last) return fat_mk_inode(mnt, &fc.found, dir_cluster, fc.off);
         if (!(fc.found.attr & 0x10)) return NULL; /* not a directory */
         dir_cluster = fc.found.first_cluster;
     }
@@ -326,6 +503,47 @@ static int fat_parse_bpb(struct fat_mount *fm, uint64_t part_lba) {
     return 1;
 }
 
+static void gpt_type_name(const unsigned char *t) {
+    /* log a few common GPT type GUIDs (mixed-endian on-disk). */
+    static const struct { const char *name; uint8_t g[16]; } known[] = {
+        {"EFI-system", {0x28,0x73,0x2A,0xC1,0x1F,0xF8,0xD2,0x11,0xBA,0x4B,0,0xA0,0xC9,0x3E,0xC9,0x3B}},
+        {"Linux-fs",   {0xAF,0x3D,0xC6,0x0F,0x83,0x84,0x72,0x47,0x8E,0x79,0x3D,0x69,0xD8,0x47,0x7D,0xE4}},
+        {"Linux-swap", {0x6D,0xFD,0x57,0x06,0xAB,0xA4,0xC4,0x43,0x84,0xE5,0x09,0x33,0xC8,0x4B,0x4F,0x4F}},
+        {"MS-basic",   {0xA2,0xA0,0xD0,0xEB,0xE5,0xB9,0x33,0x44,0x87,0xC0,0x68,0xB6,0xB7,0x26,0x99,0xC7}},
+    };
+    for (unsigned i = 0; i < sizeof(known)/sizeof(known[0]); i++) {
+        int ok = 1;
+        for (int b=0;b<16;b++) if (t[b]!=known[i].g[b]) { ok=0; break; }
+        if (ok) { serial_write(" type="); serial_write(known[i].name); return; }
+    }
+    serial_write(" type=unknown");
+}
+
+static int mbr_find_fat32(struct fat_mount *fm, uint64_t *out_lba) {
+    unsigned char mbr[512];
+    if (fm->blk.read(&fm->blk, 0, 1, mbr) != 0) return 0;
+    if (mbr[510] != 0x55 || mbr[511] != 0xAA) return 0;
+    for (int i = 0; i < 4; i++) {
+        const unsigned char *p = mbr + 446 + i * 16;
+        uint8_t type = p[4];
+        uint32_t lba = rd32(p + 8);
+        uint32_t sectors = rd32(p + 12);
+        if (type == 0) continue;
+        serial_write("[mbr] part");
+        serial_write_dec64((uint64_t)i);
+        serial_write(" type=0x");
+        serial_write_hex64(type);
+        serial_write(" lba=");
+        serial_write_dec64(lba);
+        serial_write(" sectors=");
+        serial_write_dec64(sectors);
+        serial_write("\n");
+        if ((type == 0x0B || type == 0x0C || type == 0x06 || type == 0x83) && *out_lba == 0)
+            *out_lba = lba;
+    }
+    return *out_lba != 0;
+}
+
 void fatfs_mount_init(void) {
     struct fat_mount *fm = (struct fat_mount *)kzalloc(sizeof(*fm));
     if (!fm) return;
@@ -334,14 +552,12 @@ void fatfs_mount_init(void) {
         kfree(fm);
         return;
     }
-    /* Partition discovery: GPT at LBA1 if present, else superfloppy at 0. */
+    /* Partition discovery: GPT at LBA1, else MBR at LBA0, else superfloppy. */
     uint64_t part_lba = 0;
     unsigned char lba1[512];
-    int have_gpt = 0;
     if (fm->blk.read(&fm->blk, 1, 1, lba1) == 0 &&
         lba1[0] == 'E' && lba1[1] == 'F' && lba1[2] == 'I' && lba1[3] == ' ' &&
         lba1[4] == 'P' && lba1[5] == 'A' && lba1[6] == 'R' && lba1[7] == 'T') {
-        have_gpt = 1;
         uint64_t entries_lba = rd64(lba1 + 72);
         uint32_t num_entries = rd32(lba1 + 80);
         uint32_t entry_size = rd32(lba1 + 84);
@@ -367,6 +583,7 @@ void fatfs_mount_init(void) {
             serial_write_dec64(first);
             serial_write("..");
             serial_write_dec64(last);
+            gpt_type_name(e);
             serial_write(" name=");
             for (int c = 0; c < 36; c++) {
                 uint16_t ch = rd16(e + 56 + c * 2);
@@ -374,20 +591,23 @@ void fatfs_mount_init(void) {
                 serial_putc(ch < 128 ? (char)ch : '?');
             }
             serial_write("\n");
-            if (!have_gpt || part_lba == 0) part_lba = first;
-            break; /* mount the first partition */
+            if (part_lba == 0) part_lba = first;
         }
+    } else if (mbr_find_fat32(fm, &part_lba)) {
+        serial_write("[mbr] selected partition lba=");
+        serial_write_dec64(part_lba);
+        serial_write("\n");
     } else {
-        serial_write("[gpt] no GPT header; assuming superfloppy FAT32 at LBA0\n");
+        serial_write("[gpt] no GPT/MBR partition; assuming superfloppy FAT32 at LBA0\n");
     }
     if (!fat_parse_bpb(fm, part_lba)) {
         serial_write("[fat32] no valid FAT32 BPB; /fat not mounted\n");
         kfree(fm);
         return;
     }
-    struct mount *m = vfs_register_mount("/fat", &fat_mount_ops, NULL, fm, 0);
+    struct mount *m = vfs_register_mount("/fat", &fat_mount_ops, NULL, fm, 0 /* rw: FAT32 driver supports writes */);
     if (!m) { kfree(fm); return; }
-    serial_write("[fat32] mounted /fat (ro) part_lba=");
+    serial_write("[fat32] mounted /fat (rw) part_lba=");
     serial_write_dec64(part_lba);
     serial_write(" spc=");
     serial_write_dec64(fm->sectors_per_cluster);

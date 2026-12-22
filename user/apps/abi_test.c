@@ -453,8 +453,9 @@ int main(void) {
             puts1(fd >= 0 && n == 2 && buf[0] == 'M' && buf[1] == 'Z'
                       ? "[m3] fat32 efi ok\n" : "[m3] fat32 efi failed\n");
             if (fd >= 0) close((int)fd);
+            /* FAT32 is mounted RW (driver supports write/truncate). Verify O_WRONLY opens. */
             long w = open("/fat/kernel.elf", O_WRONLY, 0);
-            puts1(w < 0 ? "[m3] fat32 ro ok\n" : "[m3] fat32 ro failed\n");
+            puts1(w >= 0 ? "[m3] fat32 rw open ok\n" : "[m3] fat32 rw open failed\n");
             if (w >= 0) close((int)w);
             long dfd = open("/fat", O_RDONLY | O_DIRECTORY, 0);
             n = dfd >= 0 ? syscall3(SYS_getdents64, dfd, (long)buf, sizeof(buf)) : -1;

@@ -28,6 +28,7 @@ void *realloc(void *p, unsigned long n);
 
 #define SYS_getpid 39
 #define SYS_clone 56
+#define SYS_vfork 58
 #define SYS_execve 59
 #define SYS_exit 60
 #define SYS_wait4 61

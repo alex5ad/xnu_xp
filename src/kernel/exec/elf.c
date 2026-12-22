@@ -2,6 +2,7 @@
 #include <kernel/pmm.h>
 #include <kernel/vmm.h>
 #include <kernel/serial.h>
+#include <kernel/fs.h>
 
 #define ET_EXEC 2
 #define ET_DYN  3
@@ -152,6 +153,82 @@ int elf_load_user_into(uint64_t *pml4, const void *image, size_t size,
     if (!initial_rsp) return -1;
 
     out->entry = eh->e_entry + bias;
+    out->user_stack_top = initial_rsp;
+    out->brk_start = align_up(image_end, PAGE_SIZE);
+    return 0;
+}
+
+static int vfs_read_exact(struct file *f, uint64_t off, void *buf, size_t len) {
+    unsigned char *p = (unsigned char *)buf;
+    while (len > 0) {
+        f->pos = off;
+        size_t got = 0;
+        if (vfs_read(f, p, len, &got) != 0) return -1;
+        if (!got) return -1;
+        p += got; off += got; len -= got;
+    }
+    return 0;
+}
+
+int elf_load_user_from_vfs(uint64_t *pml4, struct file *file, size_t size,
+                           struct elf_image *out) {
+    if (!pml4 || !file || !out || size < sizeof(Elf64_Ehdr)) return -1;
+    Elf64_Ehdr eh;
+    if (vfs_read_exact(file, 0, &eh, sizeof(eh)) != 0) return -1;
+    if (eh.e_ident[0] != 0x7f || eh.e_ident[1] != 'E' || eh.e_ident[2] != 'L' || eh.e_ident[3] != 'F') return -1;
+    if (eh.e_ident[4] != 2 || eh.e_ident[5] != 1) return -1;
+    if (eh.e_machine != EM_X86_64) return -1;
+    if (eh.e_type != ET_EXEC && eh.e_type != ET_DYN) return -1;
+    if (eh.e_phentsize < sizeof(Elf64_Phdr) || eh.e_phnum > 64) return -1;
+    uint64_t ph_end = eh.e_phoff + (uint64_t)eh.e_phnum * eh.e_phentsize;
+    if (ph_end < eh.e_phoff || ph_end > size) return -1;
+
+    Elf64_Phdr phdrs[64];
+    if (vfs_read_exact(file, eh.e_phoff, phdrs, (size_t)eh.e_phnum * sizeof(Elf64_Phdr)) != 0) return -1;
+
+    uint64_t bias = (eh.e_type == ET_DYN) ? 0x0000000000400000ULL : 0;
+    uint64_t image_end = 0;
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type != PT_LOAD) continue;
+        if (ph->p_memsz < ph->p_filesz) return -1;
+        if (ph->p_filesz > size - ph->p_offset) return -1;
+        uint64_t seg_va = ph->p_vaddr + bias;
+        uint64_t file_end = seg_va + ph->p_filesz;
+        uint64_t mem_end = seg_va + ph->p_memsz;
+        if (mem_end >= 0x0000800000000000ULL) return -1;
+        if (mem_end > image_end) image_end = mem_end;
+        uint64_t va_start = align_down(seg_va, PAGE_SIZE);
+        uint64_t va_end = align_up(mem_end, PAGE_SIZE);
+        uint64_t flags = flags_for(ph->p_flags);
+        for (uint64_t va = va_start; va < va_end; va += PAGE_SIZE) {
+            paddr_t pa = vmm_user_va_to_phys(pml4, va);
+            int reused = (pa != 0);
+            if (!reused) { pa = pmm_alloc_page(); if (!pa) return -1; }
+            pa &= PAGE_MASK;
+            vmm_map_page_in(pml4, va, pa, flags);
+            uint8_t *dst = (uint8_t *)(HHDM_BASE + pa);
+            if (!reused) memset(dst, 0, PAGE_SIZE);
+            uint64_t copy_start = seg_va > va ? seg_va : va;
+            uint64_t copy_end = file_end < va + PAGE_SIZE ? file_end : va + PAGE_SIZE;
+            if (copy_end > copy_start) {
+                uint64_t off = ph->p_offset + (copy_start - seg_va);
+                if (vfs_read_exact(file, off, dst + (copy_start - va), (size_t)(copy_end - copy_start)) != 0) return -1;
+            }
+            uint64_t zero_start = file_end > va ? file_end : va;
+            uint64_t zero_end = mem_end < va + PAGE_SIZE ? mem_end : va + PAGE_SIZE;
+            if (zero_end > zero_start) memset(dst + (zero_start - va), 0, (size_t)(zero_end - zero_start));
+        }
+    }
+
+    uint64_t stack_top = 0x00007FFFFFF00000ULL;
+    for (int i = 0; i < 16; i++) {
+        uint64_t va = stack_top - (uint64_t)(i + 1) * PAGE_SIZE;
+        if (vmm_map_user_page(pml4, va, PTE_WRITE | PTE_NX) != 0) return -1;
+    }
+    uint64_t initial_rsp = setup_initial_stack(pml4, stack_top, "/init");
+    if (!initial_rsp) return -1;
+    out->entry = eh.e_entry + bias;
     out->user_stack_top = initial_rsp;
     out->brk_start = align_up(image_end, PAGE_SIZE);
     return 0;

@@ -914,50 +914,37 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
 
     const uint8_t *image = NULL;
     size_t size = 0;
-    uint8_t *vfs_image = NULL;
+    struct file *vf_exec = NULL;
     if (!initramfs_lookup(path, &image, &size)) {
-        /* Fall back to the VFS (e.g. a binary copied into ramfs /tmp). */
+        /* Fall back to VFS (ramfs/tmp, ext2 /mnt, fat /fat, etc.). */
         int err = 0;
-        struct file *vf = vfs_open(t, -1, path, O_RDONLY, 0, &err);
-        if (!vf) return neg_errno(err ? err : -ENOENT);
-        if (vf->ino->kind != INODE_FILE || vf->ino->size > 8ULL * 1024 * 1024) {
-            file_decref(vf);
+        vf_exec = vfs_open(t, -1, path, O_RDONLY, 0, &err);
+        if (!vf_exec) { serial_write("[exec] open fail "); serial_write(path); serial_write(" err="); serial_write_dec64((uint64_t)(-err)); serial_write("\n"); return neg_errno(err ? err : -ENOENT); }
+        if (vf_exec->ino->kind != INODE_FILE || vf_exec->ino->size > 64ULL * 1024 * 1024) {
+            file_decref(vf_exec);
             return (uint64_t)-EINVAL;
         }
-        size = (size_t)vf->ino->size;
-        vfs_image = (uint8_t *)kmalloc(size ? size : 1);
-        if (!vfs_image) {
-            file_decref(vf);
-            return (uint64_t)-ENOMEM;
-        }
-        size_t off = 0;
-        while (off < size) {
-            size_t want = size - off;
-            if (want > 4096) want = 4096;
-            size_t got = 0;
-            if (vfs_read(vf, vfs_image + off, want, &got) != 0 || !got) break;
-            off += got;
-        }
-        file_decref(vf);
-        if (off != size) {
-            kfree(vfs_image);
-            return (uint64_t)-EIO;
-        }
-        image = vfs_image;
+        size = (size_t)vf_exec->ino->size;
     }
 
     uint64_t *new_pml4 = vmm_new_user_pml4();
     if (!new_pml4) {
-        kfree(vfs_image);
+        if (vf_exec) file_decref(vf_exec);
         return (uint64_t)-ENOMEM;
     }
     struct elf_image img;
-    if (elf_load_user_into(new_pml4, image, size, &img) != 0) {
-        kfree(vfs_image);
+    int load_rc;
+    if (vf_exec) {
+        load_rc = elf_load_user_from_vfs(new_pml4, vf_exec, size, &img);
+        file_decref(vf_exec);
+    } else {
+        load_rc = elf_load_user_into(new_pml4, image, size, &img);
+    }
+    if (load_rc != 0) {
+        serial_write("[exec] elf load failed rc="); serial_write_dec64((uint64_t)(int64_t)load_rc); serial_write(" path="); serial_write(path); serial_write("\n");
         vmm_destroy_user_pml4(new_pml4);
         return (uint64_t)-EINVAL;
     }
-    kfree(vfs_image);
 
     uint64_t old_cr3 = t->cr3;
     uint64_t new_cr3 = vmm_virt_to_phys(new_pml4);
@@ -1247,6 +1234,9 @@ uint64_t syscall_dispatch(struct user_context *f) {
             return 0;
         }
         return (uint64_t)-EINVAL;
+    case SYS_vfork:
+        /* Implement vfork as fork (no shared addr space). Good enough for compat. */
+        return (uint64_t)task_clone_user(f, NULL);
     case SYS_clone:
         if (f->rdi & ~(0xFFULL | 17ULL)) return (uint64_t)-EINVAL;
         if ((f->rdi & 17ULL) != 17ULL && (f->rdi & 0xFFULL) != 17ULL)

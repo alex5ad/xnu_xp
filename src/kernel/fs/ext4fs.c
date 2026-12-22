@@ -88,27 +88,27 @@ static int ext4_map_block(struct ext4_mount *m, const unsigned char *inode, uint
     uint32_t ptrs_per_block = m->block_size / 4;
     if (lblock < 12) {
         uint32_t b = rd32(inode + 40 + lblock*4);
-        if (!b) return -ENOENT;
+        if (!b) { *out_phys = 0; return 0; } /* sparse hole */
         *out_phys = b; return 0;
     }
     lblock -= 12;
     if (lblock < ptrs_per_block) {
         uint32_t ind = rd32(inode + 40 + 12*4);
-        if (!ind) return -ENOENT;
+        if (!ind) { *out_phys = 0; return 0; }
         if (read_block(m, ind, scratch)!=0) return -EIO;
         uint32_t b = rd32(scratch + lblock*4);
-        if(!b) return -ENOENT; *out_phys=b; return 0;
+        if(!b) { *out_phys = 0; return 0; } *out_phys=b; return 0;
     }
     lblock -= ptrs_per_block;
     if (lblock < ptrs_per_block * ptrs_per_block) {
         uint32_t dind = rd32(inode + 40 + 13*4);
-        if (!dind) return -ENOENT;
+        if (!dind) { *out_phys = 0; return 0; }
         if (read_block(m, dind, scratch)!=0) return -EIO;
         uint32_t ind = rd32(scratch + (lblock/ptrs_per_block)*4);
-        if (!ind) return -ENOENT;
+        if (!ind) { *out_phys = 0; return 0; }
         if (read_block(m, ind, scratch2)!=0) return -EIO;
         uint32_t b = rd32(scratch2 + (lblock%ptrs_per_block)*4);
-        if(!b) return -ENOENT; *out_phys=b; return 0;
+        if(!b) { *out_phys = 0; return 0; } *out_phys=b; return 0;
     }
     return -EINVAL;
 }
@@ -117,23 +117,28 @@ static int ext4_read_file(struct ext4_mount *m, const unsigned char *inode, uint
     uint64_t size = rd32(inode+4) | ((uint64_t)rd32(inode+108) << 32);
     if(pos >= size){ *out=0; return 0; }
     if(len > size - pos) len = (size_t)(size-pos);
-    unsigned char *blk = (unsigned char*)kmalloc(m->block_size);
-    unsigned char *scratch = (unsigned char*)kmalloc(m->block_size);
-    unsigned char *scratch2 = (unsigned char*)kmalloc(m->block_size);
-    if(!blk || !scratch || !scratch2){ if(blk) kfree(blk); if(scratch) kfree(scratch); if(scratch2) kfree(scratch2); return -ENOMEM; }
+    static unsigned char blk[4096];
+    static unsigned char scratch[4096];
+    static unsigned char scratch2[4096];
+    uint32_t bs = m->block_size;
+    if (bs > sizeof(blk)) return -EIO;
     size_t done=0;
     while(len>0){
-        uint32_t lblock = (uint32_t)(pos / m->block_size);
-        uint32_t off = (uint32_t)(pos % m->block_size);
+        uint32_t lblock = (uint32_t)(pos / bs);
+        uint32_t off = (uint32_t)(pos % bs);
         uint64_t phys=0;
         int rc = ext4_map_block(m, inode, lblock, &phys, scratch, scratch2);
-        if(rc!=0){ break; }
-        if(read_block(m, phys, blk)!=0){ kfree(blk); kfree(scratch); kfree(scratch2); return -EIO; }
-        size_t n = m->block_size - off; if(n>len) n=len;
-        memcpy((unsigned char*)buf+done, blk+off, n);
+        if(rc!=0) break;
+        size_t n = bs - off; if(n>len) n=len;
+        if (phys == 0) {
+            memset((unsigned char*)buf+done, 0, n);
+        } else {
+            if(read_block(m, phys, blk)!=0) return -EIO;
+            memcpy((unsigned char*)buf+done, blk+off, n);
+        }
         done+=n; pos+=n; len-=n;
     }
-    kfree(blk); kfree(scratch); kfree(scratch2); *out=done; return 0;
+    *out=done; return 0;
 }
 
 struct ext4_find_ctx { const char *want; uint32_t ino; int found; };
@@ -154,6 +159,7 @@ static int ext4_readdir(struct ext4_mount *m, const unsigned char *inode, vfs_de
     while(pos < size){
         uint32_t lblock=(uint32_t)(pos/m->block_size);
         uint64_t phys=0; if(ext4_map_block(m,inode,lblock,&phys,scratch,scratch2)!=0) break;
+        if(phys==0){ pos += m->block_size; continue; }
         if(read_block(m,phys,blk)!=0){ kfree(blk); kfree(scratch); kfree(scratch2); return -EIO; }
         uint32_t off=0;
         while(off + 8 <= m->block_size && pos+off < size){
@@ -220,7 +226,7 @@ static struct inode *ext4_vfs_lookup(struct mount *mnt, const char *rel, int cre
     uint64_t size = rd32(inode+4) | ((uint64_t)rd32(inode+108)<<32);
     struct ext4_handle *h=(struct ext4_handle*)kmalloc(sizeof(*h)); if(!h) return NULL;
     h->ino=ino; h->size=size; h->mode=imode; h->extent_block=0;
-    return inode_new(is_dir?INODE_DIR:INODE_FILE, is_dir?0555:0444, size, 0, is_dir?&ext4_dir_ops:&ext4_file_ops, h, mnt, 0);
+    return inode_new(is_dir?INODE_DIR:INODE_FILE, (uint32_t)(imode & 07777), size, 0, is_dir?&ext4_dir_ops:&ext4_file_ops, h, mnt, 0);
 }
 static int ext4_ro(struct mount*m,const char*rel){(void)m;(void)rel; return -EROFS;}
 static int ext4_ro_mkdir(struct mount*m,const char*rel,uint32_t mode){(void)m;(void)rel;(void)mode; return -EROFS;}

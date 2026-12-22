@@ -188,4 +188,5 @@ void devfs_mount_init(void);
 void procfs_mount_init(void);
 void ramfs_mount_register(void);
 void fatfs_mount_init(void);
+struct blkdev; int ext4_probe_and_mount(struct blkdev *blk, uint64_t part_lba);
 struct inode *devfs_console_inode(void); /* fresh refcounted console inode */

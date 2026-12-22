@@ -50,6 +50,7 @@ KERNEL_SRCS := \
 	src/kernel/fs/pipe.c \
 	src/kernel/fs/virtio_blk.c \
 	src/kernel/fs/fatfs.c \
+	src/kernel/fs/ext4fs.c \
 	src/kernel/mm/pmm.c \
 	src/kernel/mm/vmm.c \
 	src/kernel/mm/heap.c \

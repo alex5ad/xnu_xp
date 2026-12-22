@@ -721,7 +721,13 @@ void fatfs_mount_init(void) {
         serial_write("[gpt] no GPT/MBR partition; assuming superfloppy FAT32 at LBA0\n");
     }
     if (!fat_parse_bpb(fm, part_lba)) {
-        serial_write("[fat32] no valid FAT32 BPB; /fat not mounted\n");
+        serial_write("[fat32] no valid FAT32 BPB; trying ext2/3/4...\n");
+        if (ext4_probe_and_mount(&fm->blk, part_lba) == 0) {
+            serial_write("[fs] ext2/3/4 mounted at /mnt\n");
+            kfree(fm);
+            return;
+        }
+        serial_write("[fat32] no supported filesystem mounted\n");
         kfree(fm);
         return;
     }

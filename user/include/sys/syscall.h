@@ -6,6 +6,21 @@ extern "C" {
 
 extern int errno;
 char *getenv(const char *name);
+int setenv(const char *name, const char *value, int overwrite);
+int putenv(char *s);
+int printf(const char *fmt, ...);
+int snprintf(char *buf, unsigned long size, const char *fmt, ...);
+int strcmp(const char *a, const char *b);
+int strncmp(const char *a, const char *b, unsigned long n);
+char *strcpy(char *d, const char *s);
+char *strncpy(char *d, const char *s, unsigned long n);
+char *strchr(const char *s, int c);
+int memcmp(const void *a, const void *b, unsigned long n);
+void *memmove(void *d, const void *s, unsigned long n);
+void *malloc(unsigned long n);
+void free(void *p);
+void *calloc(unsigned long n, unsigned long sz);
+void *realloc(void *p, unsigned long n);
 
 #define SYS_getpid 39
 #define SYS_clone 56

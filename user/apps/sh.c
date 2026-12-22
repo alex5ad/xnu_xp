@@ -20,8 +20,7 @@ static long read_line(char *buf, unsigned long cap) {
         char c = 0;
         long r = read(0, &c, 1);
         if (r <= 0) return n ? (long)n : -1;
-        if (c == '\r') continue;
-        if (c == '\n') {
+        if (c == '\r' || c == '\n') {
             out("\n");
             break;
         }

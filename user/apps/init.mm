@@ -5,12 +5,16 @@ extern "C" {
     unsigned long strlen(const char *s);
     long execve(const char *path, char *const argv[], char *const envp[]);
     long syscall1(long n, long a1);
+    long syscall3(long n, long a1, long a2, long a3);
     long syscall4(long n, long a1, long a2, long a3, long a4);
 }
 
 #define SYS_clone 56
 #define SYS_wait4 61
+#define SYS_open 2
+#define SYS_close 3
 #define SIGCHLD 17
+#define O_RDONLY 0
 
 static void puts1(const char *s) {
     (void)write(1, s, strlen(s));
@@ -66,15 +70,24 @@ public:
         put_hex((unsigned long)(unsigned int)getpid());
         puts1("\n");
 
-        /* Selftest / ABI validation phase (keeps CI boot flow deterministic). */
-        char abi_path[] = "/bin/abi_test";
-        char *abi_argv[] = {abi_path, 0};
         char *envp[] = {0};
-        puts1("[init] starting /bin/abi_test\n");
-        int st = spawn_wait(abi_path, abi_argv, envp);
-        puts1("[init] abi_test exited status=");
-        put_hex((unsigned long)(unsigned int)st);
-        puts1("\n");
+        /* Optional interactive mode: place /etc/interactive in initramfs to skip selftest. */
+        long ifd = syscall3(SYS_open, (long)"/etc/interactive", O_RDONLY, 0);
+        int interactive = (ifd >= 0);
+        if (ifd >= 0) syscall1(SYS_close, ifd);
+
+        if (!interactive) {
+            /* Selftest / ABI validation phase (keeps CI boot flow deterministic). */
+            char abi_path[] = "/bin/abi_test";
+            char *abi_argv[] = {abi_path, 0};
+            puts1("[init] starting /bin/abi_test\n");
+            int st = spawn_wait(abi_path, abi_argv, envp);
+            puts1("[init] abi_test exited status=");
+            put_hex((unsigned long)(unsigned int)st);
+            puts1("\n");
+        } else {
+            puts1("[init] interactive mode (skipping selftest)\n");
+        }
 
         /* Interactive/service phase: keep a shell on the console. */
         char sh_path[] = "/bin/sh";

@@ -60,8 +60,12 @@ ENV_OBJS := \
 	$(BUILD)/lib/libc_min.o \
 	$(BUILD)/apps/env.o
 
+MKDIR_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/mkdir.o
+RM_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/rm.o
+TOUCH_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/touch.o
+
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -99,6 +103,15 @@ $(BUILD)/apps/ls.o: apps/ls.c | dirs
 $(BUILD)/apps/env.o: apps/env.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/apps/mkdir.o: apps/mkdir.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/rm.o: apps/rm.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/touch.o: apps/touch.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
 
@@ -122,6 +135,15 @@ $(BUILD)/ls.elf: $(LS_OBJS) user.ld | dirs
 
 $(BUILD)/env.elf: $(ENV_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(ENV_OBJS)
+
+$(BUILD)/mkdir.elf: $(MKDIR_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(MKDIR_OBJS)
+
+$(BUILD)/rm.elf: $(RM_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(RM_OBJS)
+
+$(BUILD)/touch.elf: $(TOUCH_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(TOUCH_OBJS)
 
 clean:
 	rm -rf $(BUILD)

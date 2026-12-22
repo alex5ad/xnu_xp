@@ -90,6 +90,9 @@ ECHO_BIN := $(BUILD)/user/echo.elf
 CAT_BIN := $(BUILD)/user/cat.elf
 LS_BIN := $(BUILD)/user/ls.elf
 ENV_BIN := $(BUILD)/user/env.elf
+MKDIR_BIN := $(BUILD)/user/mkdir.elf
+RM_BIN := $(BUILD)/user/rm.elf
+TOUCH_BIN := $(BUILD)/user/touch.elf
 MUSL_CC ?=
 MUSL_TEST ?= $(BUILD)/user/musl_test.elf
 
@@ -156,11 +159,11 @@ kernel-user: cert
 image-user: cert
 	$(MAKE) WITH_USER_INIT=1 image
 
-USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c user/apps/hello.c user/apps/sh.c user/apps/echo.c user/apps/cat.c user/apps/ls.c user/apps/env.c \
+USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c user/apps/hello.c user/apps/sh.c user/apps/echo.c user/apps/cat.c user/apps/ls.c user/apps/env.c user/apps/mkdir.c user/apps/rm.c user/apps/touch.c \
                   user/lib/syscall.S user/lib/libc_min.c \
                   user/include/sys/syscall.h user/user.ld
 
-$(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN): $(USER_ELF_SRCS) | dirs
+$(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN): $(USER_ELF_SRCS) | dirs
 	$(MAKE) -C user
 
 ifneq ($(MUSL_CC),)
@@ -168,14 +171,14 @@ $(MUSL_TEST): user/apps/musl_test.c | dirs
 	$(MUSL_CC) -static -no-pie -o $@ $<
 endif
 
-$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) | dirs
+$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) | dirs
 	@if [ -n "$(MUSL_CC)" ] && [ -f "$(MUSL_TEST)" ]; then \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/musl_test=$(MUSL_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/musl_test=$(MUSL_TEST) /etc/hello.txt=user/data/hello.txt; \
 	else \
 		rm -f "$(MUSL_TEST)"; \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /etc/hello.txt=user/data/hello.txt; \
 	fi
 
 $(BUILD)/initramfs.o: $(INITRAMFS_BIN) | dirs

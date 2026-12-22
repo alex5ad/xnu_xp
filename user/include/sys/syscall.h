@@ -4,6 +4,9 @@
 extern "C" {
 #endif
 
+extern int errno;
+char *getenv(const char *name);
+
 #define SYS_getpid 39
 #define SYS_clone 56
 #define SYS_execve 59

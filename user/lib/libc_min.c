@@ -19,3 +19,11 @@ void *memset(void *d, int c, size_t n) {
     for (size_t i = 0; i < n; i++) p[i] = (unsigned char)c;
     return d;
 }
+
+
+int errno = 0;
+
+char *getenv(const char *name) {
+    (void)name;
+    return (void*)0; /* minimal: no stored envp yet */
+}

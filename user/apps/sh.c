@@ -193,7 +193,7 @@ static int run_segment(char *seg) {
 
 int main(void) {
     out("[sh] xnu-xp shell (type 'help')\n");
-    static char line[256];
+    static char line[1024];
     for (;;) {
         char cwd[128];
         long cn = syscall2(SYS_getcwd, (long)cwd, (long)sizeof(cwd));

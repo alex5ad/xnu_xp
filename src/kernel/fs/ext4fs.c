@@ -36,7 +36,24 @@ struct ext4_handle {
 static uint16_t rd16(const unsigned char *p){ return (uint16_t)(p[0] | (p[1]<<8)); }
 static uint32_t rd32(const unsigned char *p){ return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }
 
+#define EXT2_BCACHE_N 256
+struct ext2_bcache_entry { uint64_t block; uint8_t valid; uint8_t pad[7]; unsigned char data[1024]; };
+static struct ext2_bcache_entry g_ext2_bcache[EXT2_BCACHE_N];
+
 static int read_block(struct ext4_mount *m, uint64_t block, void *buf){
+    if (m->block_size == 1024) {
+        struct ext2_bcache_entry *e = &g_ext2_bcache[block % EXT2_BCACHE_N];
+        if (e->valid && e->block == block) {
+            memcpy(buf, e->data, 1024);
+            return 0;
+        }
+        uint64_t lba = m->part_lba + (block * 2);
+        if (m->blk.read(&m->blk, lba, 1, e->data) != 0) return -EIO;
+        if (m->blk.read(&m->blk, lba+1, 1, e->data+512) != 0) return -EIO;
+        e->block = block; e->valid = 1;
+        memcpy(buf, e->data, 1024);
+        return 0;
+    }
     uint64_t lba = m->part_lba + (block * (m->block_size/512));
     uint32_t count = m->block_size/512;
     unsigned char *p=(unsigned char*)buf;

@@ -73,6 +73,17 @@
 #define SYS_prlimit64    302
 #define SYS_getrandom    318
 #define SYS_rseq         334
+#define SYS_fsync         74
+#define SYS_fdatasync     75
+#define SYS_ftruncate     77
+#define SYS_mkdirat       258
+#define SYS_unlinkat      263
+#define SYS_renameat      264
+#define SYS_linkat        265
+#define SYS_fchmodat      268
+#define SYS_faccessat2    439
+#define SYS_statx         332
+
 #define SYS_fchmod        91
 #define SYS_fchown        93
 #define SYS_utimensat     280

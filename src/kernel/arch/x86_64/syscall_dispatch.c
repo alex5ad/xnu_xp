@@ -1457,6 +1457,25 @@ uint64_t syscall_dispatch(struct user_context *f) {
     case SYS_utimensat:
     case 132: /* utime */
         return 0; /* no-op for compat */
+    case SYS_fsync:
+    case SYS_fdatasync:
+        return 0;
+    case SYS_ftruncate: {
+        struct file *file = fd_get(t, (int)f->rdi);
+        if (!file || !file->ino) return (uint64_t)-EBADF;
+        if (file->ino->ops && file->ino->ops->truncate)
+            return neg_errno(file->ino->ops->truncate(file->ino, f->rsi));
+        return 0;
+    }
+    case SYS_mkdirat:
+    case SYS_unlinkat:
+    case SYS_renameat:
+    case 316: /* renameat2 */
+    case SYS_linkat:
+    case SYS_statx:
+        return (uint64_t)-ENOSYS; /* TODO: implement *at variants */
+    case SYS_faccessat2:
+        return t->cr3 ? sys_access_common(t, (int)(int32_t)f->rdi, f->rsi, f->rdx) : (uint64_t)-ENOENT;
     case SYS_getxattr:
     case SYS_lgetxattr:
     case SYS_listxattr:

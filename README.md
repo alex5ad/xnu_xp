@@ -12,10 +12,21 @@ This is an early bring-up kernel, not a production OS.
 |---|---|---|
 | M0 Boot/skeleton | Implemented | UEFI loader, higher-half kernel, GDT/TSS/IST, IDT/ISR, PMM/VMM, heap, serial, PIC/PIT smoke path. |
 | M1 Core kernel | Implemented (static-verified) | ACPI/MADT, xAPIC/IOAPIC, LAPIC timer calibration, SMP AP bring-up path, scheduler, sleep/wakeup, mutex/rwlock, slab. |
-| M2 ABI groundwork | **Complete** (runtime-verified) | ring3 syscalls (write/read/brk/mmap/munmap/mprotect/clone/execve/wait4/exit/kill/rt_sigaction), fork/wait/exit, basic signals, static ELF64 loading, initramfs, embedded /init → /bin/abi_test lifecycle, static musl test binary (`/bin/musl_test`, write-based). |
-| M3 Storage+VFS | In progress | VFS core (mounts, path resolution, per-task fd table), initramfs/devfs/procfs/ramfs backends, file syscall family (open/read/write/lseek/fstat/dup/getdents64/pipe/...). virtio-blk + GPT + persistent FS are later M3 steps. See `docs/M3.md`. |
+| M2 ABI groundwork | **Complete** (runtime-verified) | ring3 syscalls (write/read/brk/mmap/munmap/mprotect/clone/execve/wait4/exit/kill/rt_sigaction), fork/wait/exit, basic signals, static ELF64 loading, initramfs, embedded /init → /bin/abi_test lifecycle, static musl test binary (`/bin/musl_test`). |
+| M3 Storage+VFS | **Core complete** | VFS (mounts, path resolution, per-task fd table/cwd), initramfs/devfs/procfs/ramfs, file syscall family, pipes/poll, virtio-blk (legacy PCI), GPT/MBR partition discovery, FAT32 `/fat` RW (minimal 8.3), ext2/3/4 `/mnt` read-only probe/mount. See `docs/M3.md`. |
+| M4 Userspace/compat | In progress | Obj-C++ PID1 service manager (`/etc/init.rc`), interactive shell, core tools, unified framebuffer+keyboard+serial console (`/dev/fb0`, `/dev/kbd0`, fbcon), file-backed `mmap`, more Linux syscall compat stubs, GPT boot image. |
 
-Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user`, `make kernel-user`). The M2 runtime path was validated in QEMU/OVMF (SMP bring-up, ring3/syscall path, fork/wait/exit, basic signals, mmap/brk/mprotect/munmap, execve, and a static musl test binary). See `docs/M2.md` for the expected serial output and known limitations.
+Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user`, `make kernel-user`). Runtime-verified in QEMU/OVMF (SMP2): boot, ring3/syscall path, fork/wait/exec, signals, VFS/fat32/ext2, framebuffer TTY, static musl test, and Linux-compat tool execution.
+
+## Native compiler progress (on xnu_xp)
+
+| Language | Status | Proof |
+|---|---|---|
+| C | **Proven (end-to-end)** | TCC (static Linux binary) compiled+linked `/etc/hello.c` against musl sysroot on xnu_xp (`-static ...`), produced `/tmp/hello`, and xnu_xp executed it (`native C compile+run on xnu_xp`). |
+| C++ | **Proven (end-to-end)** | On-OS `cc1plus` + `as` + `collect2/ld` (musl-native GCC toolchain, mounted from ext2) compiled+linked `hello.cpp` (`iostream`) to `/tmp/hello_cpp`; xnu_xp executed it (`native C++ compile+run on xnu_xp`). `g++ --version` also runs on xnu_xp. |
+| Obj-C / Obj-C++ | Next | Current packaged GCC has no ObjC/ObjC++ frontend/runtime; needs ObjC-capable compiler + libobjc runtime packaged for on-OS use. |
+
+Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI subset (no dynamic loader/PT_INTERP). The full C++ toolchain is packaged on an ext2 disk image (not committed).
 
 ## Layout
 
@@ -43,7 +54,7 @@ The image builder has a pure-Python FAT32 fallback, so `mkfs.fat`/`mtools` are o
 
 ## Local setup / AI certificate gate
 
-This repo requires a local, gitignored AI-change certificate before builds/commits.
+This repo uses a local, gitignored AI-change certificate for AI-assisted changes.
 
 After cloning, run once:
 
@@ -51,8 +62,8 @@ After cloning, run once:
 ./scripts/setup-git-hooks.sh
 ```
 
-Ensure `AI_CHANGE_CERTIFICATE.txt` exists in the repo root and contains `Status: ACTIVE`.
-`make` targets and the pre-commit hook run `scripts/check_ai_certificate.sh` and will fail if the certificate is missing/inactive. See `CONTRIBUTING.md`.
+For AI-assisted changes, `AI_CHANGE_CERTIFICATE.txt` must exist in the repo root and contain `Status: ACTIVE` (see `AGENTS.md`).
+`scripts/check_ai_certificate.sh` checks this; git hooks run it in advisory mode by default (they cannot distinguish handmade vs AI commits). Set `STRICT_AI_CERT=1` to make the hook blocking. See `CONTRIBUTING.md`.
 
 ## Build
 

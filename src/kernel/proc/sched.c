@@ -223,7 +223,7 @@ static void exit_current(int code) {
 
     struct task *parent = prev->parent;
     if (parent && parent->state == TASK_BLOCKED &&
-        (parent->wait_pid == 0 || parent->wait_pid == prev->id)) {
+        (parent->wait_pid == 0 || parent->wait_pid == -1 || parent->wait_pid == prev->id)) {
         parent->state = TASK_RUNNABLE;
         parent->wake_tick = 0;
     }

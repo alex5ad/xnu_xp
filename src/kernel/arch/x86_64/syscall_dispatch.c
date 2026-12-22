@@ -940,6 +940,12 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     }
     argv_ptrs[argc] = 0;
     sp &= ~15ULL;
+    /* Ensure final rsp will be 16-byte aligned: argc + argv pointers + NULL
+     * + envp pointers + NULL + auxv(2) = 5 + argc + envc entries. */
+    {
+        uint64_t entries = 5ULL + (uint64_t)argc + (uint64_t)envc;
+        if ((sp - entries * 8) & 0xFULL) sp -= 8;
+    }
     /* auxv terminator (AT_NULL) */
     sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
     sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }

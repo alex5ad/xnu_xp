@@ -266,6 +266,13 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     f->user_rsp = img.user_stack_top;
     f->rflags = 0x202;
 
+    /* execve resets caught signal handlers to SIG_DFL; ignored ones stay. */
+    for (int i = 1; i < 65; i++) {
+        if (t->sig.action[i].handler != SIG_DFL &&
+            t->sig.action[i].handler != SIG_IGN)
+            t->sig.action[i].handler = SIG_DFL;
+    }
+
     serial_write("[proc] execve "); serial_write(path);
     serial_write(" entry="); serial_write_hex64(img.entry); serial_write("\n");
     return 0;

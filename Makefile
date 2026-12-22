@@ -48,6 +48,8 @@ KERNEL_SRCS := \
 	src/kernel/fs/procfs.c \
 	src/kernel/fs/ramfs.c \
 	src/kernel/fs/pipe.c \
+	src/kernel/fs/virtio_blk.c \
+	src/kernel/fs/fatfs.c \
 	src/kernel/mm/pmm.c \
 	src/kernel/mm/vmm.c \
 	src/kernel/mm/heap.c \
@@ -83,9 +85,11 @@ endif
 INITRAMFS_BIN := $(BUILD)/initramfs.bin
 ABI_TEST := $(BUILD)/user/abi_test.elf
 HELLO_TEST := $(BUILD)/user/hello.elf
+SHELL_BIN := $(BUILD)/user/sh.elf
 MUSL_CC ?=
 MUSL_TEST ?= $(BUILD)/user/musl_test.elf
 
+.DEFAULT_GOAL := all
 .PHONY: all clean dirs cert hooks kernel kernel-user user loader image image-user run
 
 all: cert kernel loader
@@ -148,11 +152,11 @@ kernel-user: cert
 image-user: cert
 	$(MAKE) WITH_USER_INIT=1 image
 
-USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c user/apps/hello.c \
+USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c user/apps/hello.c user/apps/sh.c \
                   user/lib/syscall.S user/lib/libc_min.c \
                   user/include/sys/syscall.h user/user.ld
 
-$(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST): $(USER_ELF_SRCS) | dirs
+$(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN): $(USER_ELF_SRCS) | dirs
 	$(MAKE) -C user
 
 ifneq ($(MUSL_CC),)
@@ -160,14 +164,14 @@ $(MUSL_TEST): user/apps/musl_test.c | dirs
 	$(MUSL_CC) -static -no-pie -o $@ $<
 endif
 
-$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) | dirs
+$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) | dirs
 	@if [ -n "$(MUSL_CC)" ] && [ -f "$(MUSL_TEST)" ]; then \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/musl_test=$(MUSL_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/musl_test=$(MUSL_TEST) /etc/hello.txt=user/data/hello.txt; \
 	else \
 		rm -f "$(MUSL_TEST)"; \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /etc/hello.txt=user/data/hello.txt; \
 	fi
 
 $(BUILD)/initramfs.o: $(INITRAMFS_BIN) | dirs

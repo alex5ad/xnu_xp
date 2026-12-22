@@ -170,7 +170,9 @@ static int ram_readdir(struct inode *ino, vfs_dentry_cb cb, void *ctx) {
     struct ram_node *node = (struct ram_node *)ino->data;
     if (!node) return 0;
     for (struct ram_node *c = node->child; c; c = c->sib) {
-        uint8_t t = (c->ino && c->ino->kind == INODE_DIR) ? DT_DIR : DT_REG;
+        uint8_t t = DT_REG;
+        if (c->ino && c->ino->kind == INODE_DIR) t = DT_DIR;
+        else if (c->ino && c->ino->kind == INODE_LINK) t = DT_LNK;
         uint64_t cin = c->ino ? c->ino->ino : 0;
         if (cb(ctx, c->name, cin, t) != 0) return 0;
     }
@@ -371,11 +373,42 @@ static int ram_rename(struct mount *mnt, const char *oldrel, const char *newrel)
     return 0;
 }
 
+static int ram_symlink(struct mount *mnt, const char *rel, const char *target) {
+    uint64_t flags = spin_lock_irqsave(&ram_lock);
+    struct ram_node *parent = NULL;
+    char name[48];
+    size_t nl = 0;
+    int rc = ram_parent_of(mnt, rel, &parent, name, sizeof(name), &nl);
+    if (rc == 0 && find_child(parent, name, nl)) rc = -EEXIST;
+    if (rc == 0) {
+        struct ram_node *node = new_node(mnt, parent, name, nl, INODE_LINK, 0777);
+        if (!node) {
+            rc = -ENOMEM;
+        } else {
+            size_t tl = strlen(target);
+            node->buf = (char *)kmalloc(tl + 1);
+            if (!node->buf) {
+                rc = -ENOMEM;
+            } else {
+                memcpy(node->buf, target, tl + 1);
+                node->cap = tl + 1;
+                node->ino->size = tl;
+                node->ino->linkname = node->buf;
+                inode_decref(node->ino); /* node keeps its own ref slot */
+                rc = 0;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&ram_lock, flags);
+    return rc;
+}
+
 static const struct mount_ops ram_mount_ops = {
     .lookup = ram_lookup,
     .mkdir = ram_mkdir,
     .unlink = ram_unlink,
     .rename = ram_rename,
+    .symlink = ram_symlink,
 };
 
 void ramfs_mount_register(void) {

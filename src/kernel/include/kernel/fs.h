@@ -32,12 +32,14 @@ struct mount;
 #define O_NONBLOCK 00004000
 #define O_DIRECTORY 00200000
 #define O_CLOEXEC  02000000
+#define O_NOFOLLOW 00400000
 
 enum inode_kind {
     INODE_FILE = 1,
     INODE_DIR = 2,
     INODE_CHRDEV = 3,
     INODE_PIPE = 4,
+    INODE_LINK = 5,
 };
 
 /* Linux x86_64 struct stat (144 bytes); kernel mirror for fstat/newfstatat. */
@@ -103,6 +105,7 @@ struct inode {
     const struct inode_ops *ops;
     struct mount *mnt;
     void *data;             /* backend-private */
+    char *linkname;         /* symlink target (INODE_LINK only, owned) */
     int refs;
 };
 
@@ -122,6 +125,7 @@ struct mount_ops {
     int (*mkdir)(struct mount *mnt, const char *rel, uint32_t mode);
     int (*unlink)(struct mount *mnt, const char *rel); /* files and empty dirs */
     int (*rename)(struct mount *mnt, const char *oldrel, const char *newrel);
+    int (*symlink)(struct mount *mnt, const char *rel, const char *target);
 };
 
 struct mount {
@@ -163,7 +167,11 @@ int task_set_cwd(struct task *t, const char *abspath);
 struct inode *vfs_lookup(struct task *t, int dirfd, const char *path,
                          int create, uint32_t mode, char *abspath_out,
                          size_t abspath_cap, struct mount **mnt_out,
-                         const char **rel_out);
+                         char *rel_out, size_t rel_cap);
+struct inode *vfs_lookup_ex(struct task *t, int dirfd, const char *path,
+                            int create, uint32_t mode, char *abspath_out,
+                            size_t abspath_cap, struct mount **mnt_out,
+                            char *rel_out, size_t rel_cap, int follow);
 struct file *vfs_open(struct task *t, int dirfd, const char *path,
                       int flags, uint32_t mode, int *err_out);
 
@@ -172,10 +180,12 @@ int vfs_read(struct file *f, void *buf, size_t len, size_t *out);
 int vfs_write(struct file *f, const void *buf, size_t len, size_t *out);
 int vfs_readdir(struct task *t, struct file *f, vfs_dentry_cb cb, void *ctx);
 int vfs_pipe(struct task *t, int fds[2], int flags);
+int pipe_poll(struct file *f, short events, short *rev);
 
 /* Backend mount registrars (called from vfs_init). */
 void initramfs_mount_init(void);
 void devfs_mount_init(void);
 void procfs_mount_init(void);
 void ramfs_mount_register(void);
+void fatfs_mount_init(void);
 struct inode *devfs_console_inode(void); /* fresh refcounted console inode */

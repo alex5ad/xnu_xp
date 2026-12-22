@@ -1,4 +1,5 @@
 #include <kernel/fs.h>
+#include <kernel/proc.h>
 #include <kernel/heap.h>
 #include <kernel/serial.h>
 
@@ -77,6 +78,41 @@ static char *gen_cmdline(void) {
     return d;
 }
 
+static char *gen_status(void) {
+    struct task *t = sched_current();
+    char *d = (char *)kzalloc(256);
+    if (!d) return NULL;
+    size_t len = 0;
+    append_str(d, 256, &len, "Name:\t");
+    if (t && t->name[0]) append_str(d, 256, &len, t->name);
+    else append_str(d, 256, &len, "unknown");
+    append_str(d, 256, &len, "\nPid:\t");
+    append_dec(d, 256, &len, t ? (uint64_t)t->id : 0);
+    append_str(d, 256, &len, "\nPPid:\t");
+    append_dec(d, 256, &len, (t && t->parent) ? (uint64_t)t->parent->id : 0);
+    append_str(d, 256, &len, "\nState:\t");
+    char st = 'R';
+    if (t) {
+        if (t->state == TASK_BLOCKED) st = 'S';
+        else if (t->state == TASK_ZOMBIE) st = 'Z';
+    }
+    d[len++] = st;
+    d[len] = 0;
+    append_str(d, 256, &len, "\n");
+    return d;
+}
+
+/* Parse "/<digits>..." at rel start. Returns pid or -1; *rest_out set. */
+static int parse_pid_prefix(const char *rel, const char **rest_out) {
+    if (!rel || rel[0] != '/') return -1;
+    const char *p = rel + 1;
+    if (*p < '0' || *p > '9') return -1;
+    int pid = 0;
+    while (*p >= '0' && *p <= '9') { pid = pid * 10 + (*p - '0'); p++; }
+    *rest_out = p;
+    return pid;
+}
+
 struct proc_entry {
     const char *name;
     char *(*gen)(void);
@@ -112,10 +148,16 @@ static int proc_readdir(struct inode *ino, vfs_dentry_cb cb, void *ctx) {
         if (cb(ctx, proc_entries[i].name, proc_entries[i].ino, DT_REG) != 0)
             return 0;
     }
+    cb(ctx, "self", 3005, DT_LNK);
     return 0;
 }
 
 static void proc_destroy(struct inode *ino) {
+    if (ino->kind == INODE_LINK) {
+        kfree(ino->linkname);
+        kfree(ino);
+        return;
+    }
     struct proc_file *d = (struct proc_file *)ino->data;
     if (d) {
         kfree(d->data);
@@ -153,6 +195,48 @@ static struct inode *proc_lookup(struct mount *mnt, const char *rel,
         return inode_new(INODE_DIR, 0555, 0, 0, &proc_dir_ops, d, mnt, 3000);
     }
     if (rel[0] != '/') return NULL;
+    /* "/self" symlink and "/self/status" (also "/<pid>[/status]"). */
+    {
+        struct task *cur = sched_current();
+        int curpid = cur ? cur->id : 0;
+        if (str_eq(rel, "/self")) {
+            char target[24];
+            size_t tl = 0;
+            append_str(target, sizeof(target), &tl, "/proc/");
+            append_dec(target, sizeof(target), &tl, (uint64_t)curpid);
+            char *copy = (char *)kmalloc(tl + 1);
+            if (!copy) return NULL;
+            memcpy(copy, target, tl + 1);
+            struct inode *ino = inode_new(INODE_LINK, 0777, tl, 0,
+                                          &proc_file_ops, NULL, mnt, 3005);
+            if (!ino) { kfree(copy); return NULL; }
+            ino->linkname = copy;
+            return ino;
+        }
+        const char *rest = NULL;
+        int is_status = 0;
+        int is_self_dir = 0;
+        if (str_eq(rel, "/self/status")) is_status = 1;
+        else if (parse_pid_prefix(rel, &rest) == curpid) {
+            if (rest && rest[0] == 0) is_self_dir = 1;
+            else if (rest && str_eq(rest, "/status")) is_status = 1;
+        }
+        if (is_self_dir) {
+            struct proc_file *d = (struct proc_file *)kzalloc(sizeof(*d));
+            if (!d) return NULL;
+            return inode_new(INODE_DIR, 0555, 0, 0, &proc_dir_ops, d, mnt, 3006);
+        }
+        if (is_status) {
+            char *data = gen_status();
+            if (!data) return NULL;
+            struct proc_file *d = (struct proc_file *)kmalloc(sizeof(*d));
+            if (!d) { kfree(data); return NULL; }
+            d->data = data;
+            d->size = strlen(data);
+            return inode_new(INODE_FILE, 0444, d->size, 0, &proc_file_ops, d,
+                             mnt, 3007);
+        }
+    }
     const char *name = rel + 1;
     for (size_t i = 0; i < sizeof(proc_entries) / sizeof(proc_entries[0]); i++) {
         if (str_eq(name, proc_entries[i].name)) {

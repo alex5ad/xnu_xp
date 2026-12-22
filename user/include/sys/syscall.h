@@ -19,6 +19,9 @@ extern "C" {
 #define SYS_open 2
 #define SYS_openat 257
 #define SYS_close 3
+#define SYS_stat 4
+#define SYS_lstat 6
+#define SYS_poll 7
 #define SYS_read 0
 #define SYS_lseek 8
 #define SYS_fstat 5
@@ -40,6 +43,8 @@ extern "C" {
 #define SYS_pipe 22
 #define SYS_pipe2 293
 #define SYS_mkdir 83
+#define SYS_symlink 88
+#define SYS_readlink 89
 #define SYS_rmdir 84
 #define SYS_unlink 87
 #define SYS_rename 82
@@ -87,6 +92,16 @@ long lseek(int fd, long off, int whence);
 long fstat(int fd, void *buf);
 long access(const char *path, int mode);
 long pipe(int fds[2]);
+
+struct pollfd {
+    int fd;
+    short events;
+    short revents;
+};
+#define POLLIN 0x001
+#define POLLOUT 0x004
+#define POLLERR 0x008
+#define POLLHUP 0x010
 
 /* Linux x86_64 struct stat (144 bytes). */
 struct stat64 {

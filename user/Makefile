@@ -30,8 +30,14 @@ HELLO_OBJS := \
 	$(BUILD)/lib/libc_min.o \
 	$(BUILD)/apps/hello.o
 
+SH_OBJS := \
+	$(BUILD)/crt/crt0.o \
+	$(BUILD)/lib/syscall.o \
+	$(BUILD)/lib/libc_min.o \
+	$(BUILD)/apps/sh.o
+
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -54,6 +60,9 @@ $(BUILD)/apps/abi_test.o: apps/abi_test.c | dirs
 $(BUILD)/apps/hello.o: apps/hello.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/apps/sh.o: apps/sh.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/init.elf: $(INIT_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(INIT_OBJS)
 
@@ -62,6 +71,9 @@ $(BUILD)/abi_test.elf: $(ABI_OBJS) user.ld | dirs
 
 $(BUILD)/hello.elf: $(HELLO_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(HELLO_OBJS)
+
+$(BUILD)/sh.elf: $(SH_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(SH_OBJS)
 
 clean:
 	rm -rf $(BUILD)

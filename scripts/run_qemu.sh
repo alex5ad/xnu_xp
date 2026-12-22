@@ -22,7 +22,8 @@ exec "$QEMU" \
   -m 512M \
   -cpu qemu64 \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
-  -drive format=raw,file="$IMG" \
+  -drive if=none,id=disk,format=raw,file="$IMG" \
+  -device virtio-blk-pci,disable-modern=on,drive=disk \
   -serial stdio \
   -display none \
   -no-reboot \

@@ -71,3 +71,13 @@ void serial_write_dec64(uint64_t v) {
     serial_write_unlocked(&buf[i]);
     spin_unlock_irqrestore(&serial_lock, flags);
 }
+
+/* Non-blocking receiver: -1 when no byte is waiting. */
+int serial_getc(void) {
+    if (!(inb(COM1 + 5) & 0x01)) return -1;
+    return inb(COM1);
+}
+
+int serial_rx_ready(void) {
+    return (inb(COM1 + 5) & 0x01) != 0;
+}

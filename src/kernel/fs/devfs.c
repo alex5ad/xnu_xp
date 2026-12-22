@@ -1,8 +1,11 @@
 #include <kernel/fs.h>
 #include <kernel/heap.h>
 #include <kernel/serial.h>
+#include <kernel/proc.h>
 
 extern void *memset(void *dst, int c, size_t n);
+#define EAGAIN 11
+
 
 enum dev_kind { DEV_NULL, DEV_ZERO, DEV_FULL, DEV_CONSOLE };
 
@@ -46,9 +49,22 @@ static int dev_read(struct file *f, void *buf, size_t len, size_t *out) {
     case DEV_FULL:
         *out = 0; /* EOF */
         return 0;
-    case DEV_CONSOLE:
-        *out = 0; /* serial input is not wired yet */
+    case DEV_CONSOLE: {
+        unsigned char *p = (unsigned char *)buf;
+        size_t done = 0;
+        while (done < len) {
+            int c = serial_getc();
+            if (c < 0) {
+                if (done) break;
+                if (f->flags & O_NONBLOCK) return -EAGAIN;
+                sched_yield(); /* poll the UART; no RX IRQ wired yet */
+                continue;
+            }
+            p[done++] = (unsigned char)c;
+        }
+        *out = done;
         return 0;
+    }
     }
     return -22; /* -EINVAL */
 }

@@ -85,6 +85,7 @@ static uint32_t kind_type_bits(enum inode_kind k) {
     case INODE_DIR: return S_IFDIR;
     case INODE_CHRDEV: return S_IFCHR;
     case INODE_PIPE: return S_IFIFO;
+    case INODE_LINK: return S_IFLNK;
     default: return S_IFREG;
     }
 }
@@ -370,10 +371,10 @@ void vfs_task_init(struct task *t) {
  * Resolve (dirfd, path) to an inode. On failure returns NULL and sets
  * *err_out. abspath_out (if given) always receives the normalized path.
  */
-struct inode *vfs_lookup(struct task *t, int dirfd, const char *path,
-                         int create, uint32_t mode, char *abspath_out,
-                         size_t abspath_cap, struct mount **mnt_out,
-                         const char **rel_out) {
+struct inode *vfs_lookup_ex(struct task *t, int dirfd, const char *path,
+                            int create, uint32_t mode, char *abspath_out,
+                            size_t abspath_cap, struct mount **mnt_out,
+                            char *rel_out, size_t rel_cap, int follow) {
     char base[VFS_PATH_MAX];
     base[0] = 0;
     if (!path || !path[0]) return NULL;
@@ -386,27 +387,74 @@ struct inode *vfs_lookup(struct task *t, int dirfd, const char *path,
             copy_str(base, sizeof(base), task_cwd(t));
         }
     }
-    char abspath[VFS_PATH_MAX];
-    if (vfs_normalize(base[0] ? base : "/", path, abspath, sizeof(abspath)) != 0)
+    char cur[VFS_PATH_MAX];
+    if (vfs_normalize(base[0] ? base : "/", path, cur, sizeof(cur)) != 0)
         return NULL;
-    if (abspath_out) copy_str(abspath_out, abspath_cap, abspath);
 
-    const char *rel = NULL;
-    struct mount *mnt = vfs_find_mount(abspath, &rel);
-    if (!mnt || !mnt->ops || !mnt->ops->lookup) return NULL;
-    if (create && !mnt->writable) return NULL;
-    struct inode *ino = mnt->ops->lookup(mnt, rel, create, mode);
-    if (ino && mnt_out) *mnt_out = mnt;
-    if (ino && rel_out) *rel_out = rel;
-    return ino;
+    for (int hop = 0; hop < 9; hop++) {
+        const char *rel = NULL;
+        struct mount *mnt = vfs_find_mount(cur, &rel);
+        if (!mnt || !mnt->ops || !mnt->ops->lookup) return NULL;
+        if (create && hop == 0 && !mnt->writable) return NULL;
+        struct inode *ino = mnt->ops->lookup(mnt, rel,
+                                             (create && hop == 0), mode);
+        if (!ino) {
+            if (abspath_out) copy_str(abspath_out, abspath_cap, cur);
+            return NULL;
+        }
+        if (follow && ino->kind == INODE_LINK && ino->linkname) {
+            /* Copy the target before releasing the link inode. */
+            char target[VFS_PATH_MAX];
+            copy_str(target, sizeof(target), ino->linkname);
+            inode_decref(ino);
+            char joined[VFS_PATH_MAX * 2];
+            size_t jn = 0;
+            if (target[0] != '/') {
+                char parent[VFS_PATH_MAX];
+                if (path_parent(cur, parent, sizeof(parent)) != 0) return NULL;
+                for (size_t i = 0; parent[i]; i++) {
+                    if (jn + 1 >= sizeof(joined)) return NULL;
+                    joined[jn++] = parent[i];
+                }
+                if (jn == 0 || joined[jn - 1] != '/') {
+                    if (jn + 1 >= sizeof(joined)) return NULL;
+                    joined[jn++] = '/';
+                }
+            }
+            for (size_t i = 0; target[i]; i++) {
+                if (jn + 1 >= sizeof(joined)) return NULL;
+                joined[jn++] = target[i];
+            }
+            joined[jn] = 0;
+            char next[VFS_PATH_MAX];
+            if (vfs_normalize("/", joined, next, sizeof(next)) != 0)
+                return NULL;
+            copy_str(cur, sizeof(cur), next);
+            continue;
+        }
+        if (abspath_out) copy_str(abspath_out, abspath_cap, cur);
+        if (mnt_out) *mnt_out = mnt;
+        if (rel_out && rel_cap) copy_str(rel_out, rel_cap, rel);
+        return ino;
+    }
+    return NULL; /* ELOOP (reported as ENOENT by callers) */
+}
+
+struct inode *vfs_lookup(struct task *t, int dirfd, const char *path,
+                         int create, uint32_t mode, char *abspath_out,
+                         size_t abspath_cap, struct mount **mnt_out,
+                         char *rel_out, size_t rel_cap) {
+    return vfs_lookup_ex(t, dirfd, path, create, mode, abspath_out,
+                         abspath_cap, mnt_out, rel_out, rel_cap, 1);
 }
 
 struct file *vfs_open(struct task *t, int dirfd, const char *path,
                       int flags, uint32_t mode, int *err_out) {
     char abspath[VFS_PATH_MAX];
     abspath[0] = 0;
-    struct inode *ino = vfs_lookup(t, dirfd, path, (flags & O_CREAT) != 0,
-                                   mode, abspath, sizeof(abspath), NULL, NULL);
+    struct inode *ino = vfs_lookup_ex(t, dirfd, path, (flags & O_CREAT) != 0,
+                                      mode, abspath, sizeof(abspath), NULL,
+                                      NULL, 0, !(flags & O_NOFOLLOW));
     if (!ino) {
         int err = -ENOENT;
         if (flags & O_CREAT) {
@@ -505,6 +553,7 @@ void vfs_init(void) {
     devfs_mount_init();
     procfs_mount_init();
     ramfs_mount_register();
+    fatfs_mount_init(); /* virtio-blk + GPT/superfloppy FAT32 at /fat */
     serial_write("[vfs] mounts:");
     for (int i = 0; i < n_mounts; i++) {
         serial_write(" ");

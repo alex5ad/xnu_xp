@@ -8,6 +8,7 @@
 #include <kernel/initramfs.h>
 #include <kernel/spinlock.h>
 #include <kernel/fs.h>
+#include <kernel/serial.h>
 #include "../arch/x86_64/cpu.h"
 
 extern void *memset(void *dst, int c, size_t n);
@@ -204,8 +205,9 @@ static uint64_t sys_newfstatat(struct task *t, struct user_context *f) {
     char path[VFS_PATH_MAX];
     if (copy_path_arg(t, f->rsi, path, sizeof(path)) != 0)
         return (uint64_t)-EFAULT;
-    struct inode *ino = vfs_lookup(t, dirfd < 0 ? -1 : dirfd, path, 0, 0,
-                                   NULL, 0, NULL, NULL);
+    struct inode *ino = vfs_lookup_ex(t, dirfd < 0 ? -1 : dirfd, path, 0, 0,
+                                      NULL, 0, NULL, NULL, 0,
+                                      !(flags & AT_SYMLINK_NOFOLLOW));
     if (!ino) return (uint64_t)-ENOENT;
     uint64_t r = fill_stat(t, ino, f->rdx);
     inode_decref(ino);
@@ -218,7 +220,7 @@ static uint64_t sys_access_common(struct task *t, int dirfd, uint64_t pathva,
     if (copy_path_arg(t, pathva, path, sizeof(path)) != 0)
         return (uint64_t)-EFAULT;
     struct mount *mnt = NULL;
-    struct inode *ino = vfs_lookup(t, dirfd, path, 0, 0, NULL, 0, &mnt, NULL);
+    struct inode *ino = vfs_lookup(t, dirfd, path, 0, 0, NULL, 0, &mnt, NULL, 0);
     if (!ino) return (uint64_t)-ENOENT;
     uint32_t want = 0;
     if (mode & R_OK) want |= 0400u;
@@ -371,7 +373,7 @@ static uint64_t sys_chdir(struct task *t, struct user_context *f) {
         return (uint64_t)-EFAULT;
     char abspath[VFS_PATH_MAX];
     struct inode *ino = vfs_lookup(t, -1, path, 0, 0, abspath,
-                                   sizeof(abspath), NULL, NULL);
+                                   sizeof(abspath), NULL, NULL, 0);
     if (!ino) return (uint64_t)-ENOENT;
     int is_dir = ino->kind == INODE_DIR;
     inode_decref(ino);
@@ -383,10 +385,11 @@ static uint64_t sys_chdir(struct task *t, struct user_context *f) {
 /* Resolve a path's absolute form + mount for mkdir/unlink/rename. */
 static int resolve_for_mutation(struct task *t, const char *path,
                                 char *abspath, size_t cap,
-                                struct mount **mnt_out, const char **rel_out) {
+                                struct mount **mnt_out,
+                                char *rel_buf, size_t rel_cap) {
     char dummy[VFS_PATH_MAX];
     struct inode *ino = vfs_lookup(t, -1, path, 0, 0, abspath, cap, mnt_out,
-                                   rel_out);
+                                   rel_buf, rel_cap);
     if (ino) inode_decref(ino);
     if (!abspath[0]) {
         /* Lookup failed during normalization; recompute directly. */
@@ -395,12 +398,24 @@ static int resolve_for_mutation(struct task *t, const char *path,
         size_t n = 0;
         while (dummy[n] && n + 1 < cap) { abspath[n] = dummy[n]; n++; }
         abspath[n] = 0;
-        *mnt_out = vfs_find_mount(abspath, rel_out);
+        const char *rel_tmp = NULL;
+        *mnt_out = vfs_find_mount(abspath, &rel_tmp);
+        if (*mnt_out && rel_buf && rel_cap) {
+            size_t rn = 0;
+            while (rel_tmp[rn] && rn + 1 < rel_cap) { rel_buf[rn] = rel_tmp[rn]; rn++; }
+            rel_buf[rn] = 0;
+        }
         return *mnt_out ? 0 : -ENOENT;
     }
     if (!*mnt_out) {
-        *mnt_out = vfs_find_mount(abspath, rel_out);
+        const char *rel_tmp = NULL;
+        *mnt_out = vfs_find_mount(abspath, &rel_tmp);
         if (!*mnt_out) return -ENOENT;
+        if (rel_buf && rel_cap) {
+            size_t rn = 0;
+            while (rel_tmp[rn] && rn + 1 < rel_cap) { rel_buf[rn] = rel_tmp[rn]; rn++; }
+            rel_buf[rn] = 0;
+        }
     }
     return 0;
 }
@@ -411,14 +426,17 @@ static uint64_t sys_mkdir(struct task *t, struct user_context *f) {
         return (uint64_t)-EFAULT;
     char abspath[VFS_PATH_MAX];
     struct mount *mnt = NULL;
-    const char *rel = NULL;
+    char rel[VFS_PATH_MAX];
+    rel[0] = 0;
     struct inode *existing = vfs_lookup(t, -1, path, 0, 0, abspath,
-                                        sizeof(abspath), &mnt, &rel);
+                                        sizeof(abspath), &mnt, rel,
+                                        sizeof(rel));
     if (existing) {
         inode_decref(existing);
         return (uint64_t)-EEXIST;
     }
-    if (resolve_for_mutation(t, path, abspath, sizeof(abspath), &mnt, &rel) != 0)
+    if (resolve_for_mutation(t, path, abspath, sizeof(abspath), &mnt, rel,
+                             sizeof(rel)) != 0)
         return (uint64_t)-ENOENT;
     if (!mnt->writable || !mnt->ops || !mnt->ops->mkdir)
         return (uint64_t)-EROFS;
@@ -432,8 +450,10 @@ static uint64_t sys_unlink_common(struct task *t, struct user_context *f,
     if (copy_path_arg(t, f->rdi, path, sizeof(path)) != 0)
         return (uint64_t)-EFAULT;
     struct mount *mnt = NULL;
-    const char *rel = NULL;
-    struct inode *ino = vfs_lookup(t, -1, path, 0, 0, NULL, 0, &mnt, &rel);
+    char rel[VFS_PATH_MAX];
+    rel[0] = 0;
+    struct inode *ino = vfs_lookup(t, -1, path, 0, 0, NULL, 0, &mnt, rel,
+                                   sizeof(rel));
     if (!ino) return (uint64_t)-ENOENT;
     int is_dir = ino->kind == INODE_DIR;
     if (want_dir && !is_dir) { inode_decref(ino); return (uint64_t)-ENOTDIR; }
@@ -453,13 +473,17 @@ static uint64_t sys_rename(struct task *t, struct user_context *f) {
         copy_path_arg(t, f->rsi, newpath, sizeof(newpath)) != 0)
         return (uint64_t)-EFAULT;
     struct mount *omnt = NULL;
-    const char *orel = NULL;
-    struct inode *ino = vfs_lookup(t, -1, oldpath, 0, 0, NULL, 0, &omnt, &orel);
+    char orel[VFS_PATH_MAX];
+    orel[0] = 0;
+    struct inode *ino = vfs_lookup(t, -1, oldpath, 0, 0, NULL, 0, &omnt, orel,
+                                   sizeof(orel));
     if (!ino) return (uint64_t)-ENOENT;
     char nabs[VFS_PATH_MAX];
     struct mount *nmnt = NULL;
-    const char *nrel = NULL;
-    int rc = resolve_for_mutation(t, newpath, nabs, sizeof(nabs), &nmnt, &nrel);
+    char nrel[VFS_PATH_MAX];
+    nrel[0] = 0;
+    int rc = resolve_for_mutation(t, newpath, nabs, sizeof(nabs), &nmnt, nrel,
+                                  sizeof(nrel));
     if (rc != 0) { inode_decref(ino); return neg_errno(rc); }
     if (nmnt != omnt) { inode_decref(ino); return (uint64_t)-EXDEV; }
     if (!omnt->writable || !omnt->ops || !omnt->ops->rename) {
@@ -469,6 +493,148 @@ static uint64_t sys_rename(struct task *t, struct user_context *f) {
     rc = omnt->ops->rename(omnt, orel, nrel);
     inode_decref(ino);
     return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_stat_common(struct task *t, uint64_t pathva,
+                                uint64_t bufva, int follow) {
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, pathva, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    struct inode *ino = vfs_lookup_ex(t, -1, path, 0, 0, NULL, 0, NULL, NULL,
+                                      0, follow);
+    if (!ino) return (uint64_t)-ENOENT;
+    uint64_t r = fill_stat(t, ino, bufva);
+    inode_decref(ino);
+    return r;
+}
+
+static uint64_t sys_symlink(struct task *t, struct user_context *f) {
+    char target[VFS_PATH_MAX];
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, f->rdi, target, sizeof(target)) != 0 ||
+        copy_path_arg(t, f->rsi, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    char abspath[VFS_PATH_MAX];
+    struct mount *mnt = NULL;
+    const char *rel = NULL;
+    char dummy[VFS_PATH_MAX];
+    struct inode *existing = vfs_lookup(t, -1, path, 0, 0, abspath,
+                                        sizeof(abspath), &mnt, NULL, 0);
+    if (existing) {
+        inode_decref(existing);
+        return (uint64_t)-EEXIST;
+    }
+    size_t n = 0;
+    while (abspath[n] && n + 1 < sizeof(abspath)) { dummy[n] = abspath[n]; n++; }
+    dummy[n] = 0;
+    if (!dummy[0]) {
+        if (vfs_normalize(task_cwd(t), path, dummy, sizeof(dummy)) != 0)
+            return (uint64_t)-ENOENT;
+    }
+    mnt = vfs_find_mount(dummy, &rel);
+    if (!mnt || !mnt->writable || !mnt->ops || !mnt->ops->symlink)
+        return (uint64_t)-EROFS;
+    int rc = mnt->ops->symlink(mnt, rel, target);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_readlink_common(struct task *t, int dirfd, uint64_t pathva,
+                                    uint64_t bufva, uint64_t bufsiz) {
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, pathva, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    struct inode *ino = vfs_lookup_ex(t, dirfd, path, 0, 0, NULL, 0, NULL,
+                                      NULL, 0, 0);
+    if (!ino) return (uint64_t)-ENOENT;
+    if (ino->kind != INODE_LINK || !ino->linkname || !bufsiz) {
+        inode_decref(ino);
+        return (uint64_t)-EINVAL;
+    }
+    uint64_t tl = 0;
+    while (ino->linkname[tl]) tl++;
+    uint64_t n = tl < bufsiz ? tl : bufsiz;
+    int bad = !vmm_user_range_valid(t->cr3, bufva, n, 1) ||
+              vmm_copy_to_user(task_pml4(t), bufva, ino->linkname,
+                               (size_t)n) != 0;
+    inode_decref(ino);
+    return bad ? (uint64_t)-EFAULT : n;
+}
+
+struct kpollfd {
+    int32_t fd;
+    int16_t events;
+    int16_t revents;
+};
+_Static_assert(sizeof(struct kpollfd) == 8, "pollfd layout");
+
+#define POLLIN_  0x001
+#define POLLOUT_ 0x004
+#define POLLERR_ 0x008
+#define POLLHUP_ 0x010
+#define POLLNVAL_ 0x020
+
+static int poll_one(struct file *file, short events, short *rev) {
+    *rev = 0;
+    if (!file || !file->ino) { *rev = POLLNVAL_; return 1; }
+    switch (file->ino->kind) {
+    case INODE_PIPE:
+        return pipe_poll(file, events, rev);
+    case INODE_CHRDEV: {
+        uint64_t major = file->ino->rdev >> 8;
+        uint64_t minor = file->ino->rdev & 0xFF;
+        short r = 0;
+        if (major == 1 && minor == 3) r = POLLIN_ | POLLOUT_;          /* null */
+        else if (major == 1 && minor == 5) r = POLLIN_ | POLLOUT_;     /* zero */
+        else if (major == 1 && minor == 7) r = POLLIN_;                /* full */
+        else if (major == 5) {                                         /* console/tty */
+            if (serial_rx_ready()) r |= POLLIN_;
+            r |= POLLOUT_;
+        }
+        *rev = r;
+        return r != 0;
+    }
+    default:
+        *rev = (short)events;
+        return 1;
+    }
+}
+
+static uint64_t sys_poll(struct task *t, struct user_context *f) {
+    uint64_t nfds = f->rsi;
+    int64_t timeout_ms = (int64_t)(int32_t)f->rdx;
+    if (nfds > 128) return (uint64_t)-EINVAL;
+    if (nfds == 0) {
+        if (timeout_ms > 0) sched_sleep_ticks((uint64_t)(timeout_ms / 10 + 1));
+        return 0;
+    }
+    if (!vmm_user_range_valid(t->cr3, f->rdi, nfds * 8, 0))
+        return (uint64_t)-EFAULT;
+    struct kpollfd pf[128];
+    if (vmm_copy_from_user(task_pml4(t), f->rdi, pf,
+                           (size_t)(nfds * 8)) != 0)
+        return (uint64_t)-EFAULT;
+    uint64_t deadline = 0;
+    if (timeout_ms > 0)
+        deadline = g_timer_ticks + (uint64_t)(timeout_ms / 10 + 1);
+    for (;;) {
+        int ready = 0;
+        for (uint64_t i = 0; i < nfds; i++) {
+            pf[i].revents = 0;
+            if (pf[i].fd < 0) continue;
+            struct file *file = fd_get(t, pf[i].fd);
+            short rev = 0;
+            if (file && poll_one(file, pf[i].events, &rev)) ready++;
+            pf[i].revents = rev;
+        }
+        if (ready > 0 || timeout_ms == 0) break;
+        if (timeout_ms > 0 && g_timer_ticks >= deadline) break;
+        sched_yield();
+    }
+    int ready = 0;
+    for (uint64_t i = 0; i < nfds; i++) if (pf[i].revents) ready++;
+    if (vmm_copy_to_user(task_pml4(t), f->rdi, pf, (size_t)(nfds * 8)) != 0)
+        return (uint64_t)-EFAULT;
+    return (uint64_t)ready;
 }
 
 static uint64_t sys_fcntl(struct task *t, struct user_context *f) {
@@ -660,15 +826,50 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
 
     const uint8_t *image = NULL;
     size_t size = 0;
-    if (!initramfs_lookup(path, &image, &size)) return (uint64_t)-ENOENT;
+    uint8_t *vfs_image = NULL;
+    if (!initramfs_lookup(path, &image, &size)) {
+        /* Fall back to the VFS (e.g. a binary copied into ramfs /tmp). */
+        int err = 0;
+        struct file *vf = vfs_open(t, -1, path, O_RDONLY, 0, &err);
+        if (!vf) return neg_errno(err ? err : -ENOENT);
+        if (vf->ino->kind != INODE_FILE || vf->ino->size > 8ULL * 1024 * 1024) {
+            file_decref(vf);
+            return (uint64_t)-EINVAL;
+        }
+        size = (size_t)vf->ino->size;
+        vfs_image = (uint8_t *)kmalloc(size ? size : 1);
+        if (!vfs_image) {
+            file_decref(vf);
+            return (uint64_t)-ENOMEM;
+        }
+        size_t off = 0;
+        while (off < size) {
+            size_t want = size - off;
+            if (want > 4096) want = 4096;
+            size_t got = 0;
+            if (vfs_read(vf, vfs_image + off, want, &got) != 0 || !got) break;
+            off += got;
+        }
+        file_decref(vf);
+        if (off != size) {
+            kfree(vfs_image);
+            return (uint64_t)-EIO;
+        }
+        image = vfs_image;
+    }
 
     uint64_t *new_pml4 = vmm_new_user_pml4();
-    if (!new_pml4) return (uint64_t)-ENOMEM;
+    if (!new_pml4) {
+        kfree(vfs_image);
+        return (uint64_t)-ENOMEM;
+    }
     struct elf_image img;
     if (elf_load_user_into(new_pml4, image, size, &img) != 0) {
+        kfree(vfs_image);
         vmm_destroy_user_pml4(new_pml4);
         return (uint64_t)-EINVAL;
     }
+    kfree(vfs_image);
 
     uint64_t old_cr3 = t->cr3;
     uint64_t new_cr3 = vmm_virt_to_phys(new_pml4);
@@ -956,6 +1157,8 @@ uint64_t syscall_dispatch(struct user_context *f) {
     }
     case SYS_newfstatat:
         return t->cr3 ? sys_newfstatat(t, f) : (uint64_t)-EFAULT;
+    case SYS_poll:
+        return t->cr3 ? sys_poll(t, f) : (uint64_t)-EINVAL;
     case SYS_lseek:
         return sys_lseek(t, f);
     case SYS_fcntl:
@@ -997,6 +1200,21 @@ uint64_t syscall_dispatch(struct user_context *f) {
         return t->cr3 ? sys_pread_common(t, f, 1) : (uint64_t)-EBADF;
     case SYS_pwrite64:
         return t->cr3 ? sys_pread_common(t, f, 0) : (uint64_t)-EBADF;
+    case SYS_stat:
+        return t->cr3 ? sys_stat_common(t, f->rdi, f->rsi, 1)
+                      : (uint64_t)-EFAULT;
+    case SYS_lstat:
+        return t->cr3 ? sys_stat_common(t, f->rdi, f->rsi, 0)
+                      : (uint64_t)-EFAULT;
+    case SYS_symlink:
+        return t->cr3 ? sys_symlink(t, f) : (uint64_t)-EROFS;
+    case SYS_readlink:
+        return t->cr3 ? sys_readlink_common(t, -1, f->rdi, f->rsi, f->rdx)
+                      : (uint64_t)-EINVAL;
+    case SYS_readlinkat:
+        return t->cr3 ? sys_readlink_common(t, (int)(int32_t)f->rdi, f->rsi,
+                                            f->rdx, f->r10)
+                      : (uint64_t)-EINVAL;
     case SYS_mkdir:
         return t->cr3 ? sys_mkdir(t, f) : (uint64_t)-EROFS;
     case SYS_rmdir:
@@ -1005,8 +1223,7 @@ uint64_t syscall_dispatch(struct user_context *f) {
         return t->cr3 ? sys_unlink_common(t, f, 0) : (uint64_t)-ENOENT;
     case SYS_rename:
         return t->cr3 ? sys_rename(t, f) : (uint64_t)-ENOENT;
-    case SYS_readlink:
-        return (uint64_t)-EINVAL; /* no symlinks yet */
+
     default:
         serial_write("[syscall] unknown nr=");
         serial_write_dec64(f->rax);

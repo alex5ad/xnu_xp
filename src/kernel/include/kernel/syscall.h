@@ -3,6 +3,9 @@
 
 /* Linux x86_64 syscall numbers (implemented subset). */
 #define SYS_read           0
+#define SYS_stat           4
+#define SYS_lstat          6
+#define SYS_poll           7
 #define SYS_write          1
 #define SYS_open           2
 #define SYS_close          3
@@ -21,6 +24,7 @@
 #define SYS_readv         19
 #define SYS_writev        20
 #define SYS_access        21
+#define SYS_symlink       88
 #define SYS_pipe          22
 #define SYS_sched_yield   24
 #define SYS_dup           32
@@ -49,6 +53,7 @@
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_EMPTY_PATH    0x1000
 #define SYS_set_tid_address 218
+#define SYS_readlinkat    267
 #define SYS_clock_gettime 228
 #define SYS_exit         60
 #define SYS_execve       59

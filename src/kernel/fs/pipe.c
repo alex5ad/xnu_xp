@@ -182,3 +182,22 @@ int vfs_pipe(struct task *t, int fds[2], int flags) {
     fds[1] = wfd;
     return 0;
 }
+
+/* Poll readiness for one pipe end. events/revents use Linux POLL* bits. */
+int pipe_poll(struct file *f, short events, short *rev) {
+    struct pipebuf *p = (struct pipebuf *)f->ino->data;
+    (void)events;
+    if (!p) { *rev = 0x20; return 1; } /* POLLNVAL */
+    uint64_t flags = spin_lock_irqsave(&p->lock);
+    short r = 0;
+    if (f->priv == NULL) { /* read end */
+        if (p->count > 0) r |= 0x001; /* POLLIN */
+        if (p->writers == 0) r |= 0x010 | 0x001; /* POLLHUP on EOF */
+    } else { /* write end */
+        if (p->readers == 0) r |= 0x008; /* POLLERR */
+        else if (p->count < PIPE_CAP) r |= 0x004; /* POLLOUT */
+    }
+    spin_unlock_irqrestore(&p->lock, flags);
+    *rev = r;
+    return r != 0;
+}

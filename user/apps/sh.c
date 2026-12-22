@@ -1,0 +1,189 @@
+#include <sys/syscall.h>
+
+extern unsigned long strlen(const char *s);
+extern void *memcpy(void *d, const void *s, unsigned long n);
+extern void *memset(void *d, int c, unsigned long n);
+
+static void out(const char *s) { (void)write(1, s, strlen(s)); }
+static void outn(const char *s, unsigned long n) { (void)write(1, s, n); }
+
+static int eq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+/* Read one line from fd 0 (echoing characters), newline not included.
+ * Returns length, or -1 on EOF before any character. */
+static long read_line(char *buf, unsigned long cap) {
+    unsigned long n = 0;
+    for (;;) {
+        char c = 0;
+        long r = read(0, &c, 1);
+        if (r <= 0) return n ? (long)n : -1;
+        if (c == '\r') continue;
+        if (c == '\n') {
+            out("\n");
+            break;
+        }
+        if (c == 0x7F || c == 0x08) { /* DEL / BS */
+            if (n) { n--; out("\b \b"); }
+            continue;
+        }
+        outn(&c, 1); /* echo */
+        if (n + 1 < cap) buf[n++] = c;
+    }
+    buf[n] = 0;
+    return (long)n;
+}
+
+static void print_num(long v) {
+    char tmp[24];
+    int n = 0;
+    unsigned long u;
+    if (v < 0) { out("-"); u = (unsigned long)(-(v + 1)) + 1; }
+    else u = (unsigned long)v;
+    if (u == 0) tmp[n++] = '0';
+    while (u) { tmp[n++] = (char)('0' + (u % 10)); u /= 10; }
+    while (n > 0) outn(&tmp[--n], 1);
+}
+
+static int builtin_cat(int argc, char **argv) {
+    if (argc < 2) { out("cat: usage: cat FILE\n"); return 1; }
+    long fd = open(argv[1], O_RDONLY, 0);
+    if (fd < 0) { out("cat: cannot open "); out(argv[1]); out("\n"); return 1; }
+    char buf[128];
+    for (;;) {
+        long n = read((int)fd, buf, sizeof(buf));
+        if (n <= 0) break;
+        outn(buf, (unsigned long)n);
+    }
+    close((int)fd);
+    return 0;
+}
+
+static int builtin_ls(int argc, char **argv) {
+    const char *path = argc >= 2 ? argv[1] : ".";
+    long fd = open(path, O_RDONLY | O_DIRECTORY, 0);
+    if (fd < 0) { out("ls: cannot open "); out(path); out("\n"); return 1; }
+    char buf[512];
+    for (;;) {
+        long n = syscall3(SYS_getdents64, fd, (long)buf, (long)sizeof(buf));
+        if (n <= 0) break;
+        long off = 0;
+        while (off < n) {
+            unsigned short reclen = *(unsigned short *)(buf + off + 16);
+            if (reclen == 0) break;
+            const char *name = buf + off + 19;
+            if (!eq(name, ".") && !eq(name, "..")) {
+                out(name);
+                out("  ");
+            }
+            off += reclen;
+        }
+    }
+    out("\n");
+    close((int)fd);
+    return 0;
+}
+
+static int run_external(int argc, char **argv) {
+    char path[128];
+    const char *prog = argv[0];
+    int has_slash = 0;
+    for (const char *p = prog; *p; p++) if (*p == '/') has_slash = 1;
+    const char *full = prog;
+    if (!has_slash) {
+        /* Try /bin/<cmd>. */
+        unsigned long i = 0;
+        const char *pre = "/bin/";
+        while (pre[i]) { path[i] = pre[i]; i++; }
+        unsigned long j = 0;
+        while (prog[j] && i + 1 < sizeof(path)) path[i++] = prog[j++];
+        path[i] = 0;
+        full = path;
+    }
+    long pid = syscall1(SYS_clone, 17 /* SIGCHLD */);
+    if (pid == 0) {
+        char *empty_env[] = {(char *)0};
+        execve(full, argv, empty_env);
+        syscall1(SYS_exit, 127);
+    }
+    if (pid < 0) { out("sh: fork failed\n"); return 1; }
+    int status = 0;
+    long reaped = syscall4(SYS_wait4, pid, (long)&status, 0, 0);
+    if (reaped != pid) { out("sh: wait failed\n"); return 1; }
+    int code = (status >> 8) & 0xFF;
+    if (code != 0) {
+        out("sh: ");
+        out(argv[0]);
+        out(": exit ");
+        print_num(code);
+        out("\n");
+        return 1;
+    }
+    (void)argc;
+    return 0;
+}
+
+int main(void) {
+    out("[sh] xnu-xp shell (type 'help')\n");
+    static char line[128];
+    for (;;) {
+        out("xnu-sh$ ");
+        long len = read_line(line, sizeof(line));
+        if (len < 0) return 0; /* EOF */
+        /* Tokenize in place on spaces/tabs. */
+        char *argv[10];
+        int argc = 0;
+        char *p = line;
+        while (*p && argc < 9) {
+            while (*p == ' ' || *p == '\t') p++;
+            if (!*p) break;
+            argv[argc++] = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) *p++ = 0;
+        }
+        argv[argc] = (char *)0;
+        if (argc == 0) continue;
+
+        if (eq(argv[0], "exit") || eq(argv[0], "quit")) return 0;
+        if (eq(argv[0], "help")) {
+            out("commands: help echo pwd cd ls cat uname exit\n");
+            out("external: /path/to/program or /bin/NAME\n");
+        } else if (eq(argv[0], "echo")) {
+            for (int i = 1; i < argc; i++) {
+                if (i > 1) out(" ");
+                out(argv[i]);
+            }
+            out("\n");
+        } else if (eq(argv[0], "pwd")) {
+            char cwd[128];
+            long n = syscall2(SYS_getcwd, (long)cwd, (long)sizeof(cwd));
+            if (n > 0) { cwd[n - 1] = 0; out(cwd); }
+            out("\n");
+        } else if (eq(argv[0], "cd")) {
+            const char *dest = argc >= 2 ? argv[1] : "/";
+            if (syscall1(SYS_chdir, (long)dest) != 0) {
+                out("cd: cannot cd to ");
+                out(dest);
+                out("\n");
+            }
+        } else if (eq(argv[0], "cat")) {
+            (void)builtin_cat(argc, argv);
+        } else if (eq(argv[0], "ls")) {
+            (void)builtin_ls(argc, argv);
+        } else if (eq(argv[0], "uname")) {
+            char uts[390];
+            if (syscall1(63 /* SYS_uname */, (long)uts) == 0) {
+                out(uts);          /* sysname */
+                out(" ");
+                out(uts + 130);    /* release */
+                out(" ");
+                out(uts + 260);    /* machine */
+                out("\n");
+            }
+        } else {
+            (void)run_external(argc, argv);
+        }
+    }
+}

@@ -10,7 +10,7 @@ struct initramfs_header {
 } __attribute__((packed));
 
 struct initramfs_entry {
-    char name[32];
+    char name[128];
     uint64_t offset;
     uint64_t size;
 } __attribute__((packed));
@@ -28,7 +28,7 @@ int initramfs_lookup(const char *name, const uint8_t **out, size_t *size) {
     const uint8_t *end = _binary_build_initramfs_bin_end;
     if (!base || !end || !name || !out || !size) return 0;
 
-    static const uint8_t magic[8] = {'X', 'N', 'U', 'I', '0', '0', '0', '1'};
+    static const uint8_t magic[8] = {'X', 'N', 'U', 'I', '0', '0', '0', '2'};
     const struct initramfs_header *h = (const struct initramfs_header *)base;
     if ((size_t)(end - base) < sizeof(*h)) return 0;
     for (int i = 0; i < 8; i++) if (h->magic[i] != magic[i]) return 0;
@@ -52,7 +52,7 @@ static const struct initramfs_header *initramfs_header(void) {
     const uint8_t *base = _binary_build_initramfs_bin_start;
     const uint8_t *end = _binary_build_initramfs_bin_end;
     if (!base || !end) return NULL;
-    static const uint8_t magic[8] = {'X', 'N', 'U', 'I', '0', '0', '0', '1'};
+    static const uint8_t magic[8] = {'X', 'N', 'U', 'I', '0', '0', '0', '2'};
     const struct initramfs_header *h = (const struct initramfs_header *)base;
     if ((size_t)(end - base) < sizeof(*h)) return NULL;
     for (int i = 0; i < 8; i++) if (h->magic[i] != magic[i]) return NULL;

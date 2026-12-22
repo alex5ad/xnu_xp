@@ -2,7 +2,7 @@
 """Build the tiny named-image initramfs blob used by the M2 kernel.
 
 Format (little endian):
-    magic[8] = "XNUI0001"
+    magic[8] = "XNUI0002"
     u32 count
     count entries: name[32], u64 data_offset, u64 data_size
     payload bytes
@@ -11,8 +11,8 @@ import struct
 import sys
 from pathlib import Path
 
-MAGIC = b"XNUI0001"
-ENTRY = struct.Struct("<32sQQ")
+MAGIC = b"XNUI0002"
+ENTRY = struct.Struct("<128sQQ")
 
 
 def main() -> None:
@@ -25,7 +25,7 @@ def main() -> None:
             raise SystemExit(f"bad initramfs spec: {arg}")
         name, path = arg.split("=", 1)
         name_b = name.encode()
-        if not name_b or len(name_b) > 31:
+        if not name_b or len(name_b) > 127:
             raise SystemExit(f"bad initramfs name: {name}")
         specs.append((name_b, Path(path).read_bytes()))
 

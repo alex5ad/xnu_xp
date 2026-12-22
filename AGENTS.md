@@ -9,7 +9,7 @@ Before creating, editing, deleting, renaming, formatting, generating, or reviewi
 1. Check for `AI_CHANGE_CERTIFICATE.txt` in the repository root.
 2. If the file is **missing** or its `Status` is not `ACTIVE`, **do not make any changes**.
 3. If missing/not active, stop and tell the user a valid `AI_CHANGE_CERTIFICATE.txt` is required. Do not apply partial edits, do not create workaround files, and do not continue.
-4. Run `./scripts/check_ai_certificate.sh` before committing. The pre-commit hook also enforces this check.
+4. Run `./scripts/check_ai_certificate.sh` before committing. The pre-commit hook also runs this check; by default it warns (it cannot distinguish handmade vs AI commits) and does not block handmade commits. Set `STRICT_AI_CERT=1` to make it blocking.
 
 ## No bypass
 

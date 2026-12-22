@@ -2,4 +2,5 @@
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
+# Advisory by default: hook cannot tell handmade vs AI commits.
 "$ROOT/scripts/check_ai_certificate.sh"

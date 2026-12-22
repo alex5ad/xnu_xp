@@ -1,6 +1,7 @@
 #include <kernel/proc.h>
 #include <kernel/heap.h>
 #include <kernel/vmm.h>
+#include <kernel/fs.h>
 #include <kernel/serial.h>
 #include "../arch/x86_64/cpu.h"
 
@@ -61,7 +62,22 @@ int task_clone_user(struct user_context *f, struct task **child_out) {
         return -11; /* -EAGAIN */
     }
 
+    /* Reserve the parent's child slot first: later failure paths memset
+     * the child slot, so no fd references may be taken before this. */
+    int slot = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (!parent->children[i]) { slot = i; break; }
+    }
+    if (slot < 0) {
+        vmm_destroy_user_pml4(child_pml4);
+        kfree(child->kernel_stack_base);
+        memset(child, 0, sizeof(*child));
+        child->state = TASK_UNUSED;
+        return -11;
+    }
+
     child->parent = parent;
+    fdtab_copy(child, parent); /* M3: shared open files + cwd */
     child->cr3 = vmm_virt_to_phys(child_pml4);
     child->user_rip = f->rip;
     child->user_rsp = f->user_rsp;
@@ -75,6 +91,7 @@ int task_clone_user(struct user_context *f, struct task **child_out) {
 
     for (struct user_vma *v = parent->vmas; v; v = v->next) {
         if (task_add_vma(child, v->base, v->len, v->flags, v->kind) != 0) {
+            fdtab_close_all(child);
             vmm_destroy_user_pml4(child_pml4);
             kfree(child->kernel_stack_base);
             memset(child, 0, sizeof(*child));
@@ -98,17 +115,6 @@ int task_clone_user(struct user_context *f, struct task **child_out) {
     child->rsp = (uint64_t)sp;
     child->state = TASK_RUNNABLE;
 
-    int slot = -1;
-    for (int i = 0; i < MAX_TASKS; i++) {
-        if (!parent->children[i]) { slot = i; break; }
-    }
-    if (slot < 0) {
-        vmm_destroy_user_pml4(child_pml4);
-        kfree(child->kernel_stack_base);
-        memset(child, 0, sizeof(*child));
-        child->state = TASK_UNUSED;
-        return -11;
-    }
     parent->children[slot] = child;
 
     serial_write("[proc] fork child pid=");

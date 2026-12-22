@@ -41,6 +41,13 @@
 #define SYS_gettid       186
 #define SYS_futex        202
 #define SYS_getdents64   217
+#define SYS_chdir        80
+#define SYS_faccessat    269
+#define SYS_dup3         292
+#define SYS_pipe2        293
+#define AT_FDCWD         (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_EMPTY_PATH    0x1000
 #define SYS_set_tid_address 218
 #define SYS_clock_gettime 228
 #define SYS_exit         60

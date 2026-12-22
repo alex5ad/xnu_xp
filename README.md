@@ -12,7 +12,8 @@ This is an early bring-up kernel, not a production OS.
 |---|---|---|
 | M0 Boot/skeleton | Implemented | UEFI loader, higher-half kernel, GDT/TSS/IST, IDT/ISR, PMM/VMM, heap, serial, PIC/PIT smoke path. |
 | M1 Core kernel | Implemented (static-verified) | ACPI/MADT, xAPIC/IOAPIC, LAPIC timer calibration, SMP AP bring-up path, scheduler, sleep/wakeup, mutex/rwlock, slab. |
-| M2 ABI groundwork | Implemented (runtime-verified) | ring3 syscalls (write/read/brk/mmap/munmap/mprotect/clone/execve/wait4/exit/kill/rt_sigaction), fork/wait/exit, basic signals, static ELF64 loading, initramfs, embedded /init → /bin/abi_test lifecycle, static musl test binary (`/bin/musl_test`, write-based). |
+| M2 ABI groundwork | **Complete** (runtime-verified) | ring3 syscalls (write/read/brk/mmap/munmap/mprotect/clone/execve/wait4/exit/kill/rt_sigaction), fork/wait/exit, basic signals, static ELF64 loading, initramfs, embedded /init → /bin/abi_test lifecycle, static musl test binary (`/bin/musl_test`, write-based). |
+| M3 Storage+VFS | In progress | VFS core (mounts, path resolution, per-task fd table), initramfs/devfs/procfs/ramfs backends, file syscall family (open/read/write/lseek/fstat/dup/getdents64/pipe/...). virtio-blk + GPT + persistent FS are later M3 steps. See `docs/M3.md`. |
 
 Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user`, `make kernel-user`). The M2 runtime path was validated in QEMU/OVMF (SMP bring-up, ring3/syscall path, fork/wait/exit, basic signals, mmap/brk/mprotect/munmap, execve, and a static musl test binary). See `docs/M2.md` for the expected serial output and known limitations.
 

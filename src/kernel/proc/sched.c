@@ -4,6 +4,7 @@
 #include <kernel/panic.h>
 #include <kernel/spinlock.h>
 #include <kernel/vmm.h>
+#include <kernel/fs.h>
 #include "../arch/x86_64/cpu.h"
 
 extern void context_switch(uint64_t *old_rsp, uint64_t new_rsp);
@@ -92,6 +93,7 @@ struct task *task_create_user(const char *name, uint64_t entry, uint64_t user_st
     struct task *t = task_create_kernel(name, (void (*)(void *))0, NULL);
     if (!t) return NULL;
 
+    vfs_task_init(t); /* M3: stdin/stdout/stderr console fds, cwd=/ */
     t->cr3 = cr3;
     t->user_rip = entry;
     t->user_rsp = user_stack;
@@ -209,6 +211,7 @@ static void exit_current(int code) {
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     struct task *prev = current_task;
     if (!prev) { spin_unlock_irqrestore(&sched_lock, flags); return; }
+    fdtab_close_all(prev); /* M3: closing wakes pipes, releases files */
     prev->exit_code = code;
     prev->state = TASK_ZOMBIE;
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/types.h>
+#include <kernel/fs.h>
 
 #define MAX_TASKS 64
 #define KSTACK_SIZE 16384
@@ -111,6 +112,11 @@ struct task {
     struct user_vma *vmas;
 
     struct signal_state sig;
+
+    /* M3 per-task file state (see kernel/fs.h). */
+    struct file *fdtab[MAX_FD];
+    char cwd[VFS_PATH_MAX];
+
     char name[32];
 };
 

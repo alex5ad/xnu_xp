@@ -13,6 +13,7 @@
 #include <kernel/slab.h>
 #include <kernel/elf.h>
 #include <kernel/initramfs.h>
+#include <kernel/fs.h>
 
 void cpu_init(void);
 void idt_init(void);
@@ -86,6 +87,7 @@ void kmain(struct bootinfo *bi) {
     pmm_init(bi);
     vmm_init(bi);
     heap_init();
+    vfs_init(); /* M3: mount initramfs/, devfs/dev, procfs/proc, ramfs/tmp */
 
     /* ACPI / interrupt controllers */
     if (acpi_init(bi) == 0) {

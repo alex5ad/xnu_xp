@@ -7,9 +7,11 @@
 #include <kernel/elf.h>
 #include <kernel/initramfs.h>
 #include <kernel/spinlock.h>
+#include <kernel/fs.h>
 #include "../arch/x86_64/cpu.h"
 
 extern void *memset(void *dst, int c, size_t n);
+extern void *memcpy(void *dst, const void *src, size_t n);
 extern volatile uint64_t g_timer_ticks;
 
 #define EPERM   1
@@ -22,6 +24,24 @@ extern volatile uint64_t g_timer_ticks;
 #define ENOTTY  25
 #define EINVAL  22
 #define ENOSYS  38
+#define EACCES  13
+#define EEXIST  17
+#define EXDEV   18
+#define ENOTDIR 20
+#define EISDIR  21
+#define EMFILE  24
+#define EFBIG   27
+#define ENOSPC  28
+#define ESPIPE  29
+#define EROFS   30
+#define EPIPE   32
+#define ERANGE  34
+#define ENOTEMPTY 39
+#define EAGAIN  11
+#define EIO      5
+#define R_OK 4
+#define W_OK 2
+#define X_OK 1
 
 #define IA32_FS_BASE 0xC0000100u
 
@@ -61,29 +81,437 @@ static int copy_user_string(struct task *t, uint64_t va, char *dst, size_t cap) 
     return -1;
 }
 
-static uint64_t sys_write(struct task *t, struct user_context *f) {
-    if (f->rdi != 1 && f->rdi != 2) return (uint64_t)-EBADF;
-    uint64_t len = f->rdx;
-    if (!len) return 0;
-    if (len > 1024 * 1024) return (uint64_t)-EINVAL;
-    if (!vmm_user_range_valid(t->cr3, f->rsi, len, 0)) return (uint64_t)-EFAULT;
+/* ---- M3 file I/O via the VFS (kernel/fs) ---- */
 
-    char buf[256];
-    uint64_t off = 0;
-    while (off < len) {
-        uint64_t chunk = len - off;
-        if (chunk > sizeof(buf)) chunk = sizeof(buf);
-        if (vmm_copy_from_user(task_pml4(t), f->rsi + off, buf, (size_t)chunk) != 0)
-            return (uint64_t)-EFAULT;
-        for (uint64_t i = 0; i < chunk; i++) serial_putc(buf[i]);
-        off += chunk;
+#define IO_CHUNK 512
+
+/* Transfer helpers: chunk through a kernel bounce buffer. Return bytes
+ * transferred (>=0) or a negative errno. */
+static int64_t do_read_user(struct task *t, struct file *file,
+                            uint64_t uva, uint64_t len) {
+    if (!vmm_user_range_valid(t->cr3, uva, len, 1)) return -EFAULT;
+    uint64_t total = 0;
+    while (total < len) {
+        size_t want = (len - total > IO_CHUNK) ? IO_CHUNK : (size_t)(len - total);
+        char kbuf[IO_CHUNK];
+        size_t got = 0;
+        int rc = vfs_read(file, kbuf, want, &got);
+        if (rc < 0) return total ? (int64_t)total : rc;
+        if (!got) break;
+        if (vmm_copy_to_user(task_pml4(t), uva + total, kbuf, got) != 0)
+            return total ? (int64_t)total : -EFAULT;
+        total += got;
+        if (got < want) break;
     }
-    return len;
+    return (int64_t)total;
 }
 
-static uint64_t sys_read(struct user_context *f) {
-    if (f->rdi != 0) return (uint64_t)-EBADF;
-    return 0; /* no input devices in the M2 subset */
+static int64_t do_write_user(struct task *t, struct file *file,
+                             uint64_t uva, uint64_t len) {
+    if (!vmm_user_range_valid(t->cr3, uva, len, 0)) return -EFAULT;
+    uint64_t total = 0;
+    while (total < len) {
+        size_t want = (len - total > IO_CHUNK) ? IO_CHUNK : (size_t)(len - total);
+        char kbuf[IO_CHUNK];
+        if (vmm_copy_from_user(task_pml4(t), uva + total, kbuf, want) != 0)
+            return total ? (int64_t)total : -EFAULT;
+        size_t put = 0;
+        int rc = vfs_write(file, kbuf, want, &put);
+        if (rc < 0) return total ? (int64_t)total : rc;
+        if (!put) break;
+        total += put;
+        if (put < want) break;
+    }
+    return (int64_t)total;
+}
+
+static uint64_t neg_errno(int rc) { return (uint64_t)(int64_t)rc; }
+
+static uint64_t sys_read_file(struct task *t, struct user_context *f) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file) return (uint64_t)-EBADF;
+    if (!f->rdx) return 0;
+    if (f->rdx > 16ULL * 1024 * 1024) return (uint64_t)-EINVAL;
+    int64_t n = do_read_user(t, file, f->rsi, f->rdx);
+    return n < 0 ? neg_errno((int)n) : (uint64_t)n;
+}
+
+static uint64_t sys_write_file(struct task *t, struct user_context *f) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file) return (uint64_t)-EBADF;
+    if (!f->rdx) return 0;
+    if (f->rdx > 16ULL * 1024 * 1024) return (uint64_t)-EINVAL;
+    int64_t n = do_write_user(t, file, f->rsi, f->rdx);
+    return n < 0 ? neg_errno((int)n) : (uint64_t)n;
+}
+
+static int copy_path_arg(struct task *t, uint64_t va, char *dst, size_t cap) {
+    int rc = copy_user_string(t, va, dst, cap);
+    return rc < 0 ? -EFAULT : 0;
+}
+
+static uint64_t sys_open_common(struct task *t, int dirfd, uint64_t pathva,
+                                uint64_t flags, uint64_t mode) {
+    char path[VFS_PATH_MAX];
+    int rc = copy_path_arg(t, pathva, path, sizeof(path));
+    if (rc != 0) return neg_errno(rc);
+    if ((flags & O_ACCMODE) == O_ACCMODE) return (uint64_t)-EINVAL;
+    int err = 0;
+    struct file *file = vfs_open(t, dirfd, path, (int)flags,
+                                 mode ? (uint32_t)mode : 0644, &err);
+    if (!file) return neg_errno(err ? err : -ENOENT);
+    int fd = fd_alloc(t, file);
+    if (fd < 0) {
+        file_decref(file);
+        return neg_errno(fd);
+    }
+    return (uint64_t)fd;
+}
+
+static uint64_t sys_lseek(struct task *t, struct user_context *f) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file || !file->ino) return (uint64_t)-EBADF;
+    int64_t off = (int64_t)f->rsi;
+    int whence = (int)f->rdx;
+    if (whence < 0 || whence > 2) return (uint64_t)-EINVAL;
+    if (file->ino->kind == INODE_PIPE) return (uint64_t)-ESPIPE;
+    if (file->ino->ops && file->ino->ops->llseek) {
+        int64_t r = file->ino->ops->llseek(file, off, whence);
+        return r < 0 ? neg_errno((int)r) : (uint64_t)r;
+    }
+    int64_t base;
+    if (whence == 0) base = 0;
+    else if (whence == 1) base = (int64_t)file->pos;
+    else base = (int64_t)file->ino->size;
+    int64_t np = base + off;
+    if (np < 0) return (uint64_t)-EINVAL;
+    file->pos = (uint64_t)np;
+    return (uint64_t)np;
+}
+
+static uint64_t fill_stat(struct task *t, struct inode *ino, uint64_t bufva) {
+    struct kstat st;
+    vfs_stat_inode(ino, &st);
+    if (!vmm_user_range_valid(t->cr3, bufva, sizeof(st), 1))
+        return (uint64_t)-EFAULT;
+    if (vmm_copy_to_user(task_pml4(t), bufva, &st, sizeof(st)) != 0)
+        return (uint64_t)-EFAULT;
+    return 0;
+}
+
+static uint64_t sys_newfstatat(struct task *t, struct user_context *f) {
+    int dirfd = (int)(int32_t)f->rdi;
+    uint64_t flags = f->r10;
+    if (flags & AT_EMPTY_PATH) {
+        struct file *file = fd_get(t, dirfd);
+        if (!file || !file->ino) return (uint64_t)-EBADF;
+        return fill_stat(t, file->ino, f->rdx);
+    }
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, f->rsi, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    struct inode *ino = vfs_lookup(t, dirfd < 0 ? -1 : dirfd, path, 0, 0,
+                                   NULL, 0, NULL, NULL);
+    if (!ino) return (uint64_t)-ENOENT;
+    uint64_t r = fill_stat(t, ino, f->rdx);
+    inode_decref(ino);
+    return r;
+}
+
+static uint64_t sys_access_common(struct task *t, int dirfd, uint64_t pathva,
+                                  uint64_t mode) {
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, pathva, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    struct mount *mnt = NULL;
+    struct inode *ino = vfs_lookup(t, dirfd, path, 0, 0, NULL, 0, &mnt, NULL);
+    if (!ino) return (uint64_t)-ENOENT;
+    uint32_t want = 0;
+    if (mode & R_OK) want |= 0400u;
+    if (mode & W_OK) want |= 0200u;
+    if (mode & X_OK) want |= 0100u;
+    int ok = ((ino->mode & want) == want);
+    if ((mode & W_OK) && (!mnt || !mnt->writable)) ok = 0;
+    inode_decref(ino);
+    return ok ? 0 : (uint64_t)-EACCES;
+}
+
+static uint64_t sys_pread_common(struct task *t, struct user_context *f,
+                                 int do_read) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file || !file->ino) return (uint64_t)-EBADF;
+    if (file->ino->kind != INODE_FILE) return (uint64_t)-ESPIPE;
+    int64_t pos = (int64_t)f->r10;
+    if (pos < 0) return (uint64_t)-EINVAL;
+    uint64_t saved = file->pos;
+    file->pos = (uint64_t)pos;
+    int64_t n = do_read ? do_read_user(t, file, f->rsi, f->rdx)
+                        : do_write_user(t, file, f->rsi, f->rdx);
+    file->pos = saved;
+    return n < 0 ? neg_errno((int)n) : (uint64_t)n;
+}
+
+static uint64_t sys_iov_common(struct task *t, struct user_context *f,
+                               int do_read) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file) return (uint64_t)-EBADF;
+    uint64_t cnt = f->rsi;
+    if (cnt > 1024) return (uint64_t)-EINVAL;
+    if (cnt == 0) return 0;
+    if (!vmm_user_range_valid(t->cr3, f->rdx, cnt * 16, 0))
+        return (uint64_t)-EFAULT;
+    uint64_t total = 0;
+    for (uint64_t i = 0; i < cnt; i++) {
+        uint64_t vec[2];
+        if (vmm_copy_from_user(task_pml4(t), f->rdx + i * 16, vec, 16) != 0)
+            return total ? total : (uint64_t)-EFAULT;
+        uint64_t base = vec[0], len = vec[1];
+        if (!len) continue;
+        int64_t n = do_read ? do_read_user(t, file, base, len)
+                            : do_write_user(t, file, base, len);
+        if (n < 0) return total ? total : neg_errno((int)n);
+        total += (uint64_t)n;
+        if ((uint64_t)n < len) break; /* EOF / short transfer */
+    }
+    return total;
+}
+
+static uint64_t sys_ioctl(struct task *t, struct user_context *f) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file || !file->ino) return (uint64_t)-EBADF;
+    uint64_t req = f->rsi;
+    int is_console = (file->ino->kind == INODE_CHRDEV) &&
+                     ((file->ino->rdev >> 8) == 5);
+    if (!is_console) return (uint64_t)-ENOTTY;
+    if (req == 0x5401) { /* TCGETS */
+        unsigned char tio[36];
+        memset(tio, 0, sizeof(tio));
+        tio[12] = 0x0A; /* c_lflag: ICANON | ECHO */
+        tio[23] = 1;    /* c_cc[VMIN] */
+        if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(tio), 1))
+            return (uint64_t)-EFAULT;
+        if (vmm_copy_to_user(task_pml4(t), f->rdx, tio, sizeof(tio)) != 0)
+            return (uint64_t)-EFAULT;
+        return 0;
+    }
+    if (req == 0x5413) { /* TIOCGWINSZ */
+        uint16_t ws[4] = {24, 80, 0, 0};
+        if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(ws), 1))
+            return (uint64_t)-EFAULT;
+        if (vmm_copy_to_user(task_pml4(t), f->rdx, ws, sizeof(ws)) != 0)
+            return (uint64_t)-EFAULT;
+        return 0;
+    }
+    return (uint64_t)-ENOTTY;
+}
+
+struct dent_ctx {
+    struct task *t;
+    uint64_t uva;
+    uint64_t buflen;
+    uint64_t cookie;   /* file->pos: index to resume at */
+    uint64_t idx;      /* running entry index */
+    uint64_t written;
+};
+
+static int dent_cb(void *vctx, const char *name, uint64_t ino, uint8_t type) {
+    struct dent_ctx *c = (struct dent_ctx *)vctx;
+    uint64_t idx = c->idx++;
+    if (idx < c->cookie) return 0;
+    size_t nl = 0;
+    while (name[nl]) nl++;
+    uint64_t reclen = (19 + nl + 7) & ~7ULL;
+    if (c->written + reclen > c->buflen) return 1; /* stop (buffer full) */
+    unsigned char rec[280];
+    memset(rec, 0, sizeof(rec));
+    uint64_t *p64 = (uint64_t *)rec;
+    p64[0] = ino;
+    p64[1] = idx + 1; /* next cookie */
+    uint16_t *p16 = (uint16_t *)(rec + 16);
+    p16[0] = (uint16_t)reclen;
+    rec[18] = type;
+    memcpy(rec + 19, name, nl);
+    if (vmm_copy_to_user(task_pml4(c->t), c->uva + c->written, rec,
+                         (size_t)reclen) != 0)
+        return 1;
+    c->written += reclen;
+    return 0;
+}
+
+static uint64_t sys_getdents64(struct task *t, struct user_context *f) {
+    struct file *file = fd_get(t, (int)f->rdi);
+    if (!file) return (uint64_t)-EBADF;
+    if (!f->rdx) return 0;
+    if (!vmm_user_range_valid(t->cr3, f->rsi, f->rdx, 1))
+        return (uint64_t)-EFAULT;
+    struct dent_ctx c;
+    c.t = t;
+    c.uva = f->rsi;
+    c.buflen = f->rdx;
+    c.cookie = file->pos;
+    c.idx = 0;
+    c.written = 0;
+    int rc = vfs_readdir(t, file, dent_cb, &c);
+    if (rc < 0 && c.written == 0) return neg_errno(rc);
+    file->pos = c.idx;
+    return c.written;
+}
+
+static uint64_t sys_getcwd_real(struct task *t, struct user_context *f) {
+    const char *cwd = task_cwd(t);
+    uint64_t need = 0;
+    while (cwd[need]) need++;
+    need += 1; /* NUL */
+    if (!f->rdi || f->rsi < need) return (uint64_t)-ERANGE;
+    if (!vmm_user_range_valid(t->cr3, f->rdi, need, 1))
+        return (uint64_t)-EFAULT;
+    if (vmm_copy_to_user(task_pml4(t), f->rdi, cwd, (size_t)need) != 0)
+        return (uint64_t)-EFAULT;
+    return need;
+}
+
+static uint64_t sys_chdir(struct task *t, struct user_context *f) {
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, f->rdi, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    char abspath[VFS_PATH_MAX];
+    struct inode *ino = vfs_lookup(t, -1, path, 0, 0, abspath,
+                                   sizeof(abspath), NULL, NULL);
+    if (!ino) return (uint64_t)-ENOENT;
+    int is_dir = ino->kind == INODE_DIR;
+    inode_decref(ino);
+    if (!is_dir) return (uint64_t)-ENOTDIR;
+    int rc = task_set_cwd(t, abspath);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+/* Resolve a path's absolute form + mount for mkdir/unlink/rename. */
+static int resolve_for_mutation(struct task *t, const char *path,
+                                char *abspath, size_t cap,
+                                struct mount **mnt_out, const char **rel_out) {
+    char dummy[VFS_PATH_MAX];
+    struct inode *ino = vfs_lookup(t, -1, path, 0, 0, abspath, cap, mnt_out,
+                                   rel_out);
+    if (ino) inode_decref(ino);
+    if (!abspath[0]) {
+        /* Lookup failed during normalization; recompute directly. */
+        if (vfs_normalize(task_cwd(t), path, dummy, sizeof(dummy)) != 0)
+            return -ENOENT;
+        size_t n = 0;
+        while (dummy[n] && n + 1 < cap) { abspath[n] = dummy[n]; n++; }
+        abspath[n] = 0;
+        *mnt_out = vfs_find_mount(abspath, rel_out);
+        return *mnt_out ? 0 : -ENOENT;
+    }
+    if (!*mnt_out) {
+        *mnt_out = vfs_find_mount(abspath, rel_out);
+        if (!*mnt_out) return -ENOENT;
+    }
+    return 0;
+}
+
+static uint64_t sys_mkdir(struct task *t, struct user_context *f) {
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, f->rdi, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    char abspath[VFS_PATH_MAX];
+    struct mount *mnt = NULL;
+    const char *rel = NULL;
+    struct inode *existing = vfs_lookup(t, -1, path, 0, 0, abspath,
+                                        sizeof(abspath), &mnt, &rel);
+    if (existing) {
+        inode_decref(existing);
+        return (uint64_t)-EEXIST;
+    }
+    if (resolve_for_mutation(t, path, abspath, sizeof(abspath), &mnt, &rel) != 0)
+        return (uint64_t)-ENOENT;
+    if (!mnt->writable || !mnt->ops || !mnt->ops->mkdir)
+        return (uint64_t)-EROFS;
+    int rc = mnt->ops->mkdir(mnt, rel, f->rsi ? (uint32_t)f->rsi : 0755);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_unlink_common(struct task *t, struct user_context *f,
+                                  int want_dir) {
+    char path[VFS_PATH_MAX];
+    if (copy_path_arg(t, f->rdi, path, sizeof(path)) != 0)
+        return (uint64_t)-EFAULT;
+    struct mount *mnt = NULL;
+    const char *rel = NULL;
+    struct inode *ino = vfs_lookup(t, -1, path, 0, 0, NULL, 0, &mnt, &rel);
+    if (!ino) return (uint64_t)-ENOENT;
+    int is_dir = ino->kind == INODE_DIR;
+    if (want_dir && !is_dir) { inode_decref(ino); return (uint64_t)-ENOTDIR; }
+    if (!want_dir && is_dir) { inode_decref(ino); return (uint64_t)-EISDIR; }
+    if (!mnt->writable || !mnt->ops || !mnt->ops->unlink) {
+        inode_decref(ino);
+        return (uint64_t)-EROFS;
+    }
+    int rc = mnt->ops->unlink(mnt, rel);
+    inode_decref(ino);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_rename(struct task *t, struct user_context *f) {
+    char oldpath[VFS_PATH_MAX], newpath[VFS_PATH_MAX];
+    if (copy_path_arg(t, f->rdi, oldpath, sizeof(oldpath)) != 0 ||
+        copy_path_arg(t, f->rsi, newpath, sizeof(newpath)) != 0)
+        return (uint64_t)-EFAULT;
+    struct mount *omnt = NULL;
+    const char *orel = NULL;
+    struct inode *ino = vfs_lookup(t, -1, oldpath, 0, 0, NULL, 0, &omnt, &orel);
+    if (!ino) return (uint64_t)-ENOENT;
+    char nabs[VFS_PATH_MAX];
+    struct mount *nmnt = NULL;
+    const char *nrel = NULL;
+    int rc = resolve_for_mutation(t, newpath, nabs, sizeof(nabs), &nmnt, &nrel);
+    if (rc != 0) { inode_decref(ino); return neg_errno(rc); }
+    if (nmnt != omnt) { inode_decref(ino); return (uint64_t)-EXDEV; }
+    if (!omnt->writable || !omnt->ops || !omnt->ops->rename) {
+        inode_decref(ino);
+        return (uint64_t)-EROFS;
+    }
+    rc = omnt->ops->rename(omnt, orel, nrel);
+    inode_decref(ino);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_fcntl(struct task *t, struct user_context *f) {
+    int fd = (int)f->rdi;
+    uint64_t cmd = f->rsi;
+    struct file *file = fd_get(t, fd);
+    if (!file) return (uint64_t)-EBADF;
+    switch (cmd) {
+    case 0:   /* F_DUPFD */
+    case 1030: { /* F_DUPFD_CLOEXEC */
+        int r = fd_dup(t, fd, (int)f->rdx);
+        return r < 0 ? neg_errno(r) : (uint64_t)r;
+    }
+    case 1: return 0; /* F_GETFD */
+    case 2: return 0; /* F_SETFD */
+    case 3: return (uint64_t)(file->flags & (O_ACCMODE | O_APPEND | O_NONBLOCK));
+    case 4: { /* F_SETFL */
+        file->flags = (file->flags & ~(O_APPEND | O_NONBLOCK)) |
+                      ((int)f->rdx & (O_APPEND | O_NONBLOCK));
+        return 0;
+    }
+    default:
+        return (uint64_t)-EINVAL;
+    }
+}
+
+static uint64_t sys_pipe_common(struct task *t, struct user_context *f,
+                                int with_flags) {
+    int flags = with_flags ? (int)f->rsi : 0;
+    if (flags & ~(O_NONBLOCK | O_CLOEXEC)) return (uint64_t)-EINVAL;
+    if (!vmm_user_range_valid(t->cr3, f->rdi, 8, 1))
+        return (uint64_t)-EFAULT;
+    int fds[2];
+    int rc = vfs_pipe(t, fds, flags);
+    if (rc < 0) return neg_errno(rc);
+    if (vmm_copy_to_user(task_pml4(t), f->rdi, fds, sizeof(fds)) != 0)
+        return (uint64_t)-EFAULT;
+    return 0;
 }
 
 static uint64_t sys_brk(struct task *t, struct user_context *f) {
@@ -422,25 +850,6 @@ static uint64_t sys_uname(struct task *t, struct user_context *f) {
     return 0;
 }
 
-static uint64_t sys_writev(struct task *t, struct user_context *f) {
-    if (f->rdi != 1 && f->rdi != 2) return (uint64_t)-EBADF;
-    if (f->rsi > 16) return (uint64_t)-EINVAL;
-    if (!vmm_user_range_valid(t->cr3, f->rdx, (size_t)f->rsi * 16, 0))
-        return (uint64_t)-EFAULT;
-    uint64_t total = 0;
-    for (uint64_t i = 0; i < f->rsi; i++) {
-        uint64_t vec[2];
-        if (vmm_copy_from_user(task_pml4(t), f->rdx + i * 16, vec, 16) != 0)
-            return (uint64_t)-EFAULT;
-        uint64_t saved = f->rsi;
-        f->rsi = vec[0]; f->rdx = vec[1];
-        uint64_t n = sys_write(t, f);
-        f->rsi = saved;
-        if ((int64_t)n < 0) return n;
-        total += n;
-    }
-    return total;
-}
 
 uint64_t syscall_dispatch(struct user_context *f) {
     struct task *t = sched_current();
@@ -448,13 +857,13 @@ uint64_t syscall_dispatch(struct user_context *f) {
 
     switch (f->rax) {
     case SYS_write:
-        return t->cr3 ? sys_write(t, f) : (uint64_t)-EBADF;
+        return t->cr3 ? sys_write_file(t, f) : (uint64_t)-EBADF;
     case SYS_read:
-        return sys_read(f);
+        return t->cr3 ? sys_read_file(t, f) : (uint64_t)-EBADF;
     case SYS_writev:
-        return t->cr3 ? sys_writev(t, f) : (uint64_t)-EBADF;
+        return t->cr3 ? sys_iov_common(t, f, 0) : (uint64_t)-EBADF;
     case SYS_readv:
-        return 0;
+        return t->cr3 ? sys_iov_common(t, f, 1) : (uint64_t)-EBADF;
     case SYS_brk:
         return sys_brk(t, f);
     case SYS_mmap:
@@ -531,39 +940,74 @@ uint64_t syscall_dispatch(struct user_context *f) {
         sched_exit_current_with_code((int)(f->rdi & 0xFF));
         return 0;
     case SYS_open:
+        return t->cr3 ? sys_open_common(t, -1, f->rdi, f->rsi, f->rdx)
+                      : (uint64_t)-ENOSYS;
     case SYS_openat:
-        return (uint64_t)-ENOENT;
-    case SYS_close:
-    case SYS_fstat:
+        return t->cr3 ? sys_open_common(t, (int)(int32_t)f->rdi, f->rsi,
+                                        f->rdx, f->r10)
+                      : (uint64_t)-ENOSYS;
+    case SYS_close: {
+        int rc = fd_close(t, (int)f->rdi);
+        return rc < 0 ? neg_errno(rc) : 0;
+    }
+    case SYS_fstat: {
+        struct file *file = fd_get(t, (int)f->rdi);
+        if (!file || !file->ino) return (uint64_t)-EBADF;
+        return fill_stat(t, file->ino, f->rsi);
+    }
     case SYS_newfstatat:
+        return t->cr3 ? sys_newfstatat(t, f) : (uint64_t)-EFAULT;
     case SYS_lseek:
+        return sys_lseek(t, f);
     case SYS_fcntl:
+        return sys_fcntl(t, f);
     case SYS_ioctl:
-    case SYS_dup:
-    case SYS_dup2:
-        return (uint64_t)-EBADF;
+        return sys_ioctl(t, f);
+    case SYS_dup: {
+        int r = fd_dup(t, (int)f->rdi, 0);
+        return r < 0 ? neg_errno(r) : (uint64_t)r;
+    }
+    case SYS_dup2: {
+        int r = fd_dup2(t, (int)f->rdi, (int)f->rsi);
+        return r < 0 ? neg_errno(r) : (uint64_t)r;
+    }
+    case SYS_dup3: {
+        if (f->rdx & ~(uint64_t)O_CLOEXEC) return (uint64_t)-EINVAL;
+        if (f->rdi == f->rsi) return (uint64_t)-EINVAL;
+        int r = fd_dup2(t, (int)f->rdi, (int)f->rsi);
+        return r < 0 ? neg_errno(r) : (uint64_t)r;
+    }
     case SYS_access:
-        return (uint64_t)-ENOENT;
+        return t->cr3 ? sys_access_common(t, -1, f->rdi, f->rsi)
+                      : (uint64_t)-ENOENT;
+    case SYS_faccessat:
+        return t->cr3 ? sys_access_common(t, (int)(int32_t)f->rdi, f->rsi,
+                                          f->rdx)
+                      : (uint64_t)-ENOENT;
     case SYS_getcwd:
-        if (f->rsi && vmm_user_range_valid(t->cr3, f->rdi, f->rsi, 1)) {
-            const char *root = "/";
-            vmm_copy_to_user(task_pml4(t), f->rdi, root, 2);
-            return 2;
-        }
-        return (uint64_t)-EFAULT;
+        return sys_getcwd_real(t, f);
+    case SYS_chdir:
+        return t->cr3 ? sys_chdir(t, f) : (uint64_t)-ENOENT;
     case SYS_getdents64:
-        return 0;
+        return t->cr3 ? sys_getdents64(t, f) : (uint64_t)-EBADF;
     case SYS_pipe:
-        return (uint64_t)-ENOSYS;
+        return t->cr3 ? sys_pipe_common(t, f, 0) : (uint64_t)-ENOSYS;
+    case SYS_pipe2:
+        return t->cr3 ? sys_pipe_common(t, f, 1) : (uint64_t)-ENOSYS;
     case SYS_pread64:
+        return t->cr3 ? sys_pread_common(t, f, 1) : (uint64_t)-EBADF;
     case SYS_pwrite64:
-        return (uint64_t)-EBADF;
+        return t->cr3 ? sys_pread_common(t, f, 0) : (uint64_t)-EBADF;
     case SYS_mkdir:
+        return t->cr3 ? sys_mkdir(t, f) : (uint64_t)-EROFS;
     case SYS_rmdir:
+        return t->cr3 ? sys_unlink_common(t, f, 1) : (uint64_t)-ENOENT;
     case SYS_unlink:
+        return t->cr3 ? sys_unlink_common(t, f, 0) : (uint64_t)-ENOENT;
     case SYS_rename:
+        return t->cr3 ? sys_rename(t, f) : (uint64_t)-ENOENT;
     case SYS_readlink:
-        return (uint64_t)-ENOENT;
+        return (uint64_t)-EINVAL; /* no symlinks yet */
     default:
         serial_write("[syscall] unknown nr=");
         serial_write_dec64(f->rax);

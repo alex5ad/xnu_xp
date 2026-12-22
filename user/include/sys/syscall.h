@@ -16,6 +16,53 @@ extern "C" {
 #define SYS_brk 12
 #define SYS_write 1
 #define SYS_mmap 9
+#define SYS_open 2
+#define SYS_openat 257
+#define SYS_close 3
+#define SYS_read 0
+#define SYS_lseek 8
+#define SYS_fstat 5
+#define SYS_newfstatat 262
+#define SYS_dup 32
+#define SYS_dup2 33
+#define SYS_dup3 292
+#define SYS_fcntl 72
+#define SYS_ioctl 16
+#define SYS_pread64 17
+#define SYS_pwrite64 18
+#define SYS_readv 19
+#define SYS_writev 20
+#define SYS_access 21
+#define SYS_faccessat 269
+#define SYS_getcwd 79
+#define SYS_chdir 80
+#define SYS_getdents64 217
+#define SYS_pipe 22
+#define SYS_pipe2 293
+#define SYS_mkdir 83
+#define SYS_rmdir 84
+#define SYS_unlink 87
+#define SYS_rename 82
+#define AT_FDCWD (-100)
+#define AT_EMPTY_PATH 0x1000
+#define O_RDONLY 00000000
+#define O_WRONLY 00000001
+#define O_RDWR 00000002
+#define O_CREAT 00000100
+#define O_TRUNC 00001000
+#define O_APPEND 00002000
+#define O_NONBLOCK 00004000
+#define O_DIRECTORY 00200000
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define F_OK 0
+#define R_OK 4
+#define W_OK 2
+#define X_OK 1
+#define DT_UNKNOWN 0
+#define DT_DIR 4
+#define DT_REG 8
 #define SYS_mprotect 10
 #define SYS_munmap 11
 #define PROT_READ  0x1
@@ -33,6 +80,35 @@ void _exit(int status) __attribute__((noreturn));
 int getpid(void);
 void *brk(void *addr);
 long execve(const char *path, char *const argv[], char *const envp[]);
+long open(const char *path, int flags, ...);
+int close(int fd);
+long read(int fd, void *buf, unsigned long len);
+long lseek(int fd, long off, int whence);
+long fstat(int fd, void *buf);
+long access(const char *path, int mode);
+long pipe(int fds[2]);
+
+/* Linux x86_64 struct stat (144 bytes). */
+struct stat64 {
+    unsigned long st_dev;
+    unsigned long st_ino;
+    unsigned long st_nlink;
+    unsigned int st_mode;
+    unsigned int st_uid;
+    unsigned int st_gid;
+    unsigned int st_pad0;
+    unsigned long st_rdev;
+    unsigned long st_size;
+    unsigned long st_blksize;
+    unsigned long st_blocks;
+    long st_atime;
+    unsigned long st_atime_nsec;
+    long st_mtime;
+    unsigned long st_mtime_nsec;
+    long st_ctime;
+    unsigned long st_ctime_nsec;
+    unsigned long st_unused[3];
+};
 
 long syscall0(long nr);
 long syscall1(long nr, long a1);

@@ -948,6 +948,11 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         vmm_destroy_user_pml4(new_pml4);
         return (uint64_t)-EINVAL;
     }
+    if (img.interp[0]) {
+        serial_write("[exec] PT_INTERP="); serial_write(img.interp); serial_write(" (dynamic loader not yet supported)\n");
+        vmm_destroy_user_pml4(new_pml4);
+        return (uint64_t)-8; /* ENOEXEC */
+    }
 
     uint64_t old_cr3 = t->cr3;
     uint64_t new_cr3 = vmm_virt_to_phys(new_pml4);

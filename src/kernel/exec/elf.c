@@ -8,6 +8,8 @@
 #define ET_DYN  3
 #define EM_X86_64 62
 #define PT_LOAD 1
+#define PT_INTERP 3
+#define PT_PHDR 6
 
 #define PF_X 1u
 #define PF_W 2u
@@ -186,8 +188,27 @@ int elf_load_user_from_vfs(uint64_t *pml4, struct file *file, size_t size,
     Elf64_Phdr phdrs[64];
     if (vfs_read_exact(file, eh.e_phoff, phdrs, (size_t)eh.e_phnum * sizeof(Elf64_Phdr)) != 0) return -1;
 
+    memset(out, 0, sizeof(*out));
     uint64_t bias = (eh.e_type == ET_DYN) ? 0x0000000000400000ULL : 0;
     uint64_t image_end = 0;
+    /* detect PT_INTERP / PT_PHDR */
+    for (uint16_t i = 0; i < eh.e_phnum; i++) {
+        const Elf64_Phdr *ph = &phdrs[i];
+        if (ph->p_type == PT_PHDR) {
+            out->phdr_vaddr = ph->p_vaddr + bias;
+            out->phent = eh.e_phentsize;
+            out->phnum = eh.e_phnum;
+        }
+        if (ph->p_type == PT_INTERP && ph->p_filesz > 0 && ph->p_filesz < sizeof(out->interp)) {
+            char interp[128]; memset(interp,0,sizeof(interp));
+            if (vfs_read_exact(file, ph->p_offset, interp, (size_t)ph->p_filesz) == 0) {
+                /* strip trailing NUL */
+                for (size_t k=0;k<sizeof(out->interp)-1 && interp[k];k++) out->interp[k]=interp[k];
+            }
+        }
+    }
+    if (!out->phent) { out->phent = eh.e_phentsize; out->phnum = eh.e_phnum; }
+
     for (uint16_t i = 0; i < eh.e_phnum; i++) {
         const Elf64_Phdr *ph = &phdrs[i];
         if (ph->p_type != PT_LOAD) continue;

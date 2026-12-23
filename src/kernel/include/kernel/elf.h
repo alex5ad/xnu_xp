@@ -6,6 +6,10 @@ struct elf_image {
     uint64_t user_stack_top;   /* initial user RSP with argc/argv/envp/auxv */
     uint64_t pml4_phys;
     uint64_t brk_start;        /* first page after the image */
+    char interp[128];          /* PT_INTERP path (empty if none) */
+    uint64_t phdr_vaddr;       /* program header table vaddr in user space */
+    uint64_t phent;
+    uint64_t phnum;
 };
 
 int elf_load_user(const void *image, size_t size, struct elf_image *out);

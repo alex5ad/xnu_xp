@@ -937,6 +937,19 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     struct elf_image img;
     int load_rc;
     if (vf_exec) {
+        /* Mach-O scaffold detection */
+        uint8_t magic4[4] = {0}; size_t gotm = 0; vf_exec->pos = 0;
+        if (vfs_read(vf_exec, magic4, 4, &gotm) == 0 && gotm >= 4) {
+            uint32_t m = (uint32_t)magic4[0] | ((uint32_t)magic4[1]<<8) | ((uint32_t)magic4[2]<<16) | ((uint32_t)magic4[3]<<24);
+            uint32_t m2 = (uint32_t)magic4[3] | ((uint32_t)magic4[2]<<8) | ((uint32_t)magic4[1]<<16) | ((uint32_t)magic4[0]<<24);
+            if (m == 0xFEEDFACFU || m == 0xFEEDFACEU || m == 0xCAFEBABEU || m == 0xBEBAFECAU ||
+                m2 == 0xFEEDFACFU || m2 == 0xFEEDFACEU || m2 == 0xCAFEBABEU) {
+                serial_write("[exec] Mach-O/FAT detected (not yet supported): "); serial_write(path); serial_write("\n");
+                file_decref(vf_exec); vmm_destroy_user_pml4(new_pml4);
+                return (uint64_t)-8; /* ENOEXEC */
+            }
+        }
+        vf_exec->pos = 0;
         serial_write("[exec] loading vfs elf size="); serial_write_dec64(size); serial_write("\n");
         load_rc = elf_load_user_from_vfs(new_pml4, vf_exec, size, &img);
         file_decref(vf_exec);

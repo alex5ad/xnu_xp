@@ -26,7 +26,11 @@ Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user
 | C++ | **Done (end-to-end, proven)** | On-OS `cc1plus` + `as` + `collect2/ld` (musl-native GCC toolchain, mounted from ext2) compiled+linked `hello.cpp` (`iostream`) to `/tmp/hello_cpp`; xnu_xp executed it (`native C++ compile+run on xnu_xp`). `g++ --version` also runs on xnu_xp. |
 | Obj-C / Obj-C++ | In progress | Needs ObjC-capable compiler + libobjc runtime packaged for on-OS use. Current musl-native GCC build has no ObjC/ObjC++ frontend. |
 
-Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI subset (no dynamic loader/PT_INTERP). The full C++ toolchain is packaged on an ext2 disk image (not committed).
+Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI subset (no dynamic loader/PT_INTERP yet). The full C++ toolchain is packaged on an ext2 disk image (not committed).
+
+## Linux app compatibility (scaffold)
+
+See `docs/linux-app-compat.md`. Direction: support Linux x86_64 apps/packages (AppImage, .deb, .rpm) via PT_INTERP/dynamic loader + syscall coverage + package extraction, without overwriting core OS files (default prefix `/opt/pkg`).
 
 ## Layout
 

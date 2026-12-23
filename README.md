@@ -14,7 +14,7 @@ This is an early bring-up kernel, not a production OS.
 | M1 Core kernel | Implemented (static-verified) | ACPI/MADT, xAPIC/IOAPIC, LAPIC timer calibration, SMP AP bring-up path, scheduler, sleep/wakeup, mutex/rwlock, slab. |
 | M2 ABI groundwork | **Complete** (runtime-verified) | ring3 syscalls (write/read/brk/mmap/munmap/mprotect/clone/execve/wait4/exit/kill/rt_sigaction), fork/wait/exit, basic signals, static ELF64 loading, initramfs, embedded /init → /bin/abi_test lifecycle, static musl test binary (`/bin/musl_test`). |
 | M3 Storage+VFS | **Core complete** | VFS (mounts, path resolution, per-task fd table/cwd), initramfs/devfs/procfs/ramfs, file syscall family, pipes/poll, virtio-blk (legacy PCI), GPT/MBR partition discovery, FAT32 `/fat` RW (minimal 8.3), ext2/3/4 `/mnt` read-only probe/mount. See `docs/M3.md`. |
-| M4 Userspace/compat | In progress | Obj-C++ PID1 service manager (`/etc/init.rc`), interactive shell, core tools, unified framebuffer+keyboard+serial console (`/dev/fb0`, `/dev/kbd0`, fbcon), file-backed `mmap`, more Linux syscall compat stubs, GPT boot image. |
+| M4 Userspace/compat | In progress | Obj-C++ PID1 service manager (`/etc/init.rc`), interactive shell, core tools, unified framebuffer+keyboard+serial console (`/dev/fb0`, `/dev/kbd0`, fbcon), file-backed `mmap`, Linux syscall compat (mkdirat/renameat/unlinkat, PT_INTERP detection, thread-clone scaffold, eventfd/epoll stubs), GPT boot image. |
 
 Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user`, `make kernel-user`). Runtime-verified in QEMU/OVMF (SMP2): boot, ring3/syscall path, fork/wait/exec, signals, VFS/fat32/ext2, framebuffer TTY, static musl test, and Linux-compat tool execution.
 
@@ -24,13 +24,14 @@ Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user
 |---|---|---|
 | C | **Proven (end-to-end)** | TCC (static Linux binary) compiled+linked `/etc/hello.c` against musl sysroot on xnu_xp (`-static ...`), produced `/tmp/hello`, and xnu_xp executed it (`native C compile+run on xnu_xp`). |
 | C++ | **Done (end-to-end, proven)** | On-OS `cc1plus` + `as` + `collect2/ld` (musl-native GCC toolchain, mounted from ext2) compiled+linked `hello.cpp` (`iostream`) to `/tmp/hello_cpp`; xnu_xp executed it (`native C++ compile+run on xnu_xp`). `g++ --version` also runs on xnu_xp. |
-| Obj-C / Obj-C++ | In progress | Needs ObjC-capable compiler + libobjc runtime packaged for on-OS use. Current musl-native GCC build has no ObjC/ObjC++ frontend. |
+| Obj-C / Obj-C++ | In progress (runtime proven; native compile path being unblocked) | `hello.m` / `hello.mm` static host-compiled binaries run on xnu_xp. Zig 0.13.0 (ObjC-capable) executes on xnu_xp. Kernel now provides real minimal `eventfd2`/`epoll_*` fd semantics (not stubs) to unblock zig's event loop; on-OS zig ObjC/ObjC++ source compile+link+run proof still pending on a toolchain disk image. Packaged musl-native GCC has no ObjC frontend. |
 
 Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI subset (no dynamic loader/PT_INTERP yet). The full C++ toolchain is packaged on an ext2 disk image (not committed).
 
-## Linux app compatibility (scaffold)
+## Linux / Unix / macOS app compatibility (scaffold)
 
-See `docs/linux-app-compat.md`. Direction: support Linux x86_64 apps/packages (AppImage, .deb, .rpm) via PT_INTERP/dynamic loader + syscall coverage + package extraction, without overwriting core OS files (default prefix `/opt/pkg`).
+- Linux: see `docs/linux-app-compat.md` (AppImage/.deb/.rpm direction, PT_INTERP/dynamic loader, syscall coverage, `/opt/pkg`).
+- macOS/Darwin: see `docs/darwin-app-compat.md` (Mach-O/FAT detection in exec, Mach-O loader + per-process Darwin syscall personality planned; XNU reference only).
 
 ## Layout
 

@@ -48,6 +48,7 @@ KERNEL_SRCS := \
 	src/kernel/fs/procfs.c \
 	src/kernel/fs/ramfs.c \
 	src/kernel/fs/pipe.c \
+	src/kernel/fs/eventpoll.c \
 	src/kernel/fs/virtio_blk.c \
 	src/kernel/fs/fatfs.c \
 	src/kernel/fs/ext4fs.c \

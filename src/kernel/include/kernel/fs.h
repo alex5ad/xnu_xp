@@ -40,6 +40,8 @@ enum inode_kind {
     INODE_CHRDEV = 3,
     INODE_PIPE = 4,
     INODE_LINK = 5,
+    INODE_EVENTFD = 6,
+    INODE_EPOLL = 7,
 };
 
 /* Linux x86_64 struct stat (144 bytes); kernel mirror for fstat/newfstatat. */
@@ -182,6 +184,13 @@ int vfs_write(struct file *f, const void *buf, size_t len, size_t *out);
 int vfs_readdir(struct task *t, struct file *f, vfs_dentry_cb cb, void *ctx);
 int vfs_pipe(struct task *t, int fds[2], int flags);
 int pipe_poll(struct file *f, short events, short *rev);
+
+/* eventfd/epoll (minimal Linux-compat). */
+int eventfd_create(struct task *t, unsigned int initval, int flags);
+int epoll_create_fd(struct task *t, int flags);
+int epoll_ctl_fd(struct task *t, int epfd, int op, int fd, uint64_t event_uva);
+int epoll_wait_fd(struct task *t, int epfd, uint64_t events_uva, int maxevents, int timeout_ms);
+int eventpoll_poll(struct file *f, short events, short *rev);
 
 /* Backend mount registrars (called from vfs_init). */
 void initramfs_mount_init(void);

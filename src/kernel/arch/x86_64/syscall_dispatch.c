@@ -584,6 +584,9 @@ static int poll_one(struct file *file, short events, short *rev) {
     switch (file->ino->kind) {
     case INODE_PIPE:
         return pipe_poll(file, events, rev);
+    case INODE_EVENTFD:
+    case INODE_EPOLL:
+        return eventpoll_poll(file, events, rev);
     case INODE_CHRDEV: {
         uint64_t major = file->ino->rdev >> 8;
         uint64_t minor = file->ino->rdev & 0xFF;
@@ -1399,20 +1402,27 @@ uint64_t syscall_dispatch(struct user_context *f) {
         return 022; /* stub */
     case SYS_madvise:
         return 0; /* advisory no-op */
-    case 290: /* eventfd2 - minimal stub */
-    case 291: /* epoll_create1 - minimal stub */ {
-        /* Return a dummy fd (dup of /dev/null) so runtimes can proceed. */
-        int err = 0;
-        struct file *fdev = vfs_open(t, -1, "/dev/null", O_RDWR, 0, &err);
-        if (!fdev) return neg_errno(err ? err : -ENOSYS);
-        int fd = fd_alloc(t, fdev);
-        if (fd < 0) { file_decref(fdev); return (uint64_t)-EMFILE; }
-        fdev->flags = O_RDWR;
-        return (uint64_t)fd;
+    case 290: { /* eventfd2(initval, flags) */
+        int fd = eventfd_create(t, (unsigned int)f->rdi, (int)f->rsi);
+        return fd < 0 ? neg_errno(fd) : (uint64_t)fd;
     }
-    case 233: /* epoll_ctl */ return 0;
-    case 232: /* epoll_wait */
-    case 281: /* epoll_pwait */ return 0; /* no events */
+    case 291: { /* epoll_create1(flags) */
+        int fd = epoll_create_fd(t, (int)f->rdi);
+        return fd < 0 ? neg_errno(fd) : (uint64_t)fd;
+    }
+    case 233: { /* epoll_ctl(epfd, op, fd, event*) */
+        int rc = epoll_ctl_fd(t, (int)f->rdi, (int)f->rsi, (int)f->rdx, f->r10);
+        return rc < 0 ? neg_errno(rc) : (uint64_t)rc;
+    }
+    case 232: { /* epoll_wait(epfd, events, maxevents, timeout) */
+        int rc = epoll_wait_fd(t, (int)f->rdi, f->rsi, (int)f->rdx, (int)f->r10);
+        return rc < 0 ? neg_errno(rc) : (uint64_t)rc;
+    }
+    case 281: { /* epoll_pwait(epfd, events, maxevents, timeout, sigmask, sigsetsize) */
+        /* sigmask handling omitted (minimal) */
+        int rc = epoll_wait_fd(t, (int)f->rdi, f->rsi, (int)f->rdx, (int)f->r10);
+        return rc < 0 ? neg_errno(rc) : (uint64_t)rc;
+    }
     case SYS_sigaltstack:
         return 0; /* stub */
     case SYS_rt_sigpending:

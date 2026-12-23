@@ -408,35 +408,19 @@ static int resolve_for_mutation(struct task *t, const char *path,
                                 char *abspath, size_t cap,
                                 struct mount **mnt_out,
                                 char *rel_buf, size_t rel_cap) {
-    char dummy[VFS_PATH_MAX];
-    struct inode *ino = vfs_lookup(t, -1, path, 0, 0, abspath, cap, mnt_out,
-                                   rel_buf, rel_cap);
-    if (ino) inode_decref(ino);
-    if (!abspath[0]) {
-        /* Lookup failed during normalization; recompute directly. */
-        if (vfs_normalize(task_cwd(t), path, dummy, sizeof(dummy)) != 0)
-            return -ENOENT;
-        size_t n = 0;
-        while (dummy[n] && n + 1 < cap) { abspath[n] = dummy[n]; n++; }
-        abspath[n] = 0;
-        const char *rel_tmp = NULL;
-        *mnt_out = vfs_find_mount(abspath, &rel_tmp);
-        if (*mnt_out && rel_buf && rel_cap) {
-            size_t rn = 0;
-            while (rel_tmp[rn] && rn + 1 < rel_cap) { rel_buf[rn] = rel_tmp[rn]; rn++; }
-            rel_buf[rn] = 0;
-        }
-        return *mnt_out ? 0 : -ENOENT;
-    }
-    if (!*mnt_out) {
-        const char *rel_tmp = NULL;
-        *mnt_out = vfs_find_mount(abspath, &rel_tmp);
-        if (!*mnt_out) return -ENOENT;
-        if (rel_buf && rel_cap) {
-            size_t rn = 0;
-            while (rel_tmp[rn] && rn + 1 < rel_cap) { rel_buf[rn] = rel_tmp[rn]; rn++; }
-            rel_buf[rn] = 0;
-        }
+    char norm[VFS_PATH_MAX];
+    if (vfs_normalize(task_cwd(t), path, norm, sizeof(norm)) != 0)
+        return -ENOENT;
+    size_t n = 0;
+    while (norm[n] && n + 1 < cap) { abspath[n] = norm[n]; n++; }
+    abspath[n] = 0;
+    const char *rel_tmp = NULL;
+    *mnt_out = vfs_find_mount(abspath, &rel_tmp);
+    if (!*mnt_out) return -ENOENT;
+    if (rel_buf && rel_cap) {
+        size_t rn = 0;
+        while (rel_tmp && rel_tmp[rn] && rn + 1 < rel_cap) { rel_buf[rn] = rel_tmp[rn]; rn++; }
+        rel_buf[rn] = 0;
     }
     return 0;
 }
@@ -1498,17 +1482,35 @@ uint64_t syscall_dispatch(struct user_context *f) {
         char path[VFS_PATH_MAX];
         if (copy_path_arg(t, f->rsi, path, sizeof(path)) != 0) return (uint64_t)-EFAULT;
         int dirfd = (int)(int32_t)f->rdi;
+        /* make relative+dirfd paths absolute so resolve_for_mutation works */
+        char usepath[VFS_PATH_MAX];
+        const char *upath = path;
+        if (path[0] != '/' && dirfd != -100) {
+            struct file *df = fd_get(t, dirfd);
+            if (df && df->ino) {
+                char dirabs[VFS_PATH_MAX]; dirabs[0]=0;
+                struct mount *dm=NULL; char drel[VFS_PATH_MAX]; drel[0]=0;
+                struct inode *dino = vfs_lookup(t, dirfd, ".", 0, 0, dirabs, sizeof(dirabs), &dm, drel, sizeof(drel));
+                if (dino) inode_decref(dino);
+                if (dirabs[0]) {
+                    size_t p=0; while(dirabs[p] && p+1<sizeof(usepath)) { usepath[p]=dirabs[p]; p++; }
+                    if (p==0 || usepath[p-1] != '/') { if (p+1<sizeof(usepath)) usepath[p++]='/'; }
+                    size_t j=0; while(path[j] && p+1<sizeof(usepath)) { usepath[p++]=path[j++]; }
+                    usepath[p]=0; upath = usepath;
+                }
+            }
+        }
         char abspath[VFS_PATH_MAX];
         struct mount *mnt = NULL;
         char rel[VFS_PATH_MAX]; rel[0]=0;
         /* mkdir -p style for toolchain cache dirs */
         char tmp[VFS_PATH_MAX];
-        size_t n = strlen(path); if (n >= sizeof(tmp)) return (uint64_t)-36;
-        memcpy(tmp, path, n+1);
+        size_t n = strlen(upath); if (n >= sizeof(tmp)) return (uint64_t)-36;
+        memcpy(tmp, upath, n+1);
         for (size_t i = 1; i <= n; i++) {
             if (tmp[i] == '/' || tmp[i] == 0) {
                 char c = tmp[i]; tmp[i] = 0;
-                struct inode *ex = vfs_lookup(t, dirfd, tmp, 0, 0, abspath, sizeof(abspath), &mnt, rel, sizeof(rel));
+                struct inode *ex = vfs_lookup(t, -1, tmp, 0, 0, abspath, sizeof(abspath), &mnt, rel, sizeof(rel));
                 if (ex) { inode_decref(ex); tmp[i]=c; continue; }
                 if (resolve_for_mutation(t, tmp, abspath, sizeof(abspath), &mnt, rel, sizeof(rel)) == 0 && mnt->writable && mnt->ops && mnt->ops->mkdir) {
                     (void)mnt->ops->mkdir(mnt, rel, 0755);
@@ -1516,20 +1518,80 @@ uint64_t syscall_dispatch(struct user_context *f) {
                 tmp[i] = c;
             }
         }
-        struct inode *existing = vfs_lookup(t, dirfd, path, 0, 0, abspath, sizeof(abspath), &mnt, rel, sizeof(rel));
+        struct inode *existing = vfs_lookup(t, -1, upath, 0, 0, abspath, sizeof(abspath), &mnt, rel, sizeof(rel));
         if (existing) { int isdir = (existing->kind == INODE_DIR); inode_decref(existing); return isdir ? 0 : (uint64_t)-EEXIST; }
-        if (resolve_for_mutation(t, path, abspath, sizeof(abspath), &mnt, rel, sizeof(rel)) != 0) return (uint64_t)-ENOENT;
-        if (!mnt->writable || !mnt->ops || !mnt->ops->mkdir) return (uint64_t)-EROFS;
+        if (resolve_for_mutation(t, upath, abspath, sizeof(abspath), &mnt, rel, sizeof(rel)) != 0) { return (uint64_t)-ENOENT; }
+        if (!mnt->writable || !mnt->ops || !mnt->ops->mkdir) { return (uint64_t)-EROFS; }
         int rc = mnt->ops->mkdir(mnt, rel, f->rdx ? (uint32_t)f->rdx : 0755);
         if (rc == -17) return 0;
         return rc < 0 ? neg_errno(rc) : 0;
     }
-    case SYS_unlinkat:
+    case SYS_unlinkat: {
+        char path[VFS_PATH_MAX];
+        if (copy_path_arg(t, f->rsi, path, sizeof(path)) != 0) return (uint64_t)-EFAULT;
+        int dirfd = (int)(int32_t)f->rdi;
+        int flags = (int)f->rdx;
+        (void)flags;
+        /* resolve relative dirfd */
+        char usepath[VFS_PATH_MAX]; const char *upath = path;
+        if (path[0] != '/' && dirfd != -100) {
+            struct file *df = fd_get(t, dirfd);
+            if (df && df->ino) {
+                char dirabs[VFS_PATH_MAX]; dirabs[0]=0; struct mount *dm=NULL; char drel[VFS_PATH_MAX]; drel[0]=0;
+                struct inode *dino = vfs_lookup(t, dirfd, ".", 0, 0, dirabs, sizeof(dirabs), &dm, drel, sizeof(drel));
+                if (dino) inode_decref(dino);
+                if (dirabs[0]) {
+                    size_t p=0; while(dirabs[p] && p+1<sizeof(usepath)) { usepath[p]=dirabs[p]; p++; }
+                    if (p==0 || usepath[p-1] != '/') { if (p+1<sizeof(usepath)) usepath[p++]='/'; }
+                    size_t j=0; while(path[j] && p+1<sizeof(usepath)) { usepath[p++]=path[j++]; }
+                    usepath[p]=0; upath = usepath;
+                }
+            }
+        }
+        char abspath[VFS_PATH_MAX]; struct mount *mnt=NULL; char rel[VFS_PATH_MAX]; rel[0]=0;
+        if (resolve_for_mutation(t, upath, abspath, sizeof(abspath), &mnt, rel, sizeof(rel)) != 0) return (uint64_t)-ENOENT;
+        if (!mnt->writable || !mnt->ops) return (uint64_t)-EROFS;
+        if (!mnt->ops->unlink) return (uint64_t)-EROFS;
+        int rc = mnt->ops->unlink(mnt, rel);
+        return rc < 0 ? neg_errno(rc) : 0;
+    }
     case SYS_renameat:
-    case 316: /* renameat2 */
+    case 316: { /* renameat2 */
+        char oldp[VFS_PATH_MAX], newp[VFS_PATH_MAX];
+        if (copy_path_arg(t, f->rsi, oldp, sizeof(oldp)) != 0) return (uint64_t)-EFAULT;
+        if (copy_path_arg(t, f->r10, newp, sizeof(newp)) != 0) return (uint64_t)-EFAULT;
+        int olddirfd = (int)(int32_t)f->rdi;
+        int newdirfd = (int)(int32_t)f->rdx;
+        char ouse[VFS_PATH_MAX]; const char *ou = oldp;
+        if (oldp[0] != '/' && olddirfd != -100) {
+            struct file *df = fd_get(t, olddirfd);
+            if (df && df->ino) { char dirabs[VFS_PATH_MAX]; dirabs[0]=0; struct mount *dm=NULL; char drel[VFS_PATH_MAX]; drel[0]=0;
+                struct inode *dino = vfs_lookup(t, olddirfd, ".", 0, 0, dirabs, sizeof(dirabs), &dm, drel, sizeof(drel));
+                if (dino) inode_decref(dino);
+                if (dirabs[0]) { size_t p=0; while(dirabs[p]&&p+1<sizeof(ouse)){ouse[p]=dirabs[p];p++;} if(p==0||ouse[p-1]!='/'){if(p+1<sizeof(ouse))ouse[p++]='/';} size_t j=0; while(oldp[j]&&p+1<sizeof(ouse)){ouse[p++]=oldp[j++];} ouse[p]=0; ou=ouse; }
+            }
+        }
+        char nuse[VFS_PATH_MAX]; const char *nu = newp;
+        if (newp[0] != '/' && newdirfd != -100) {
+            struct file *df = fd_get(t, newdirfd);
+            if (df && df->ino) { char dirabs[VFS_PATH_MAX]; dirabs[0]=0; struct mount *dm=NULL; char drel[VFS_PATH_MAX]; drel[0]=0;
+                struct inode *dino = vfs_lookup(t, newdirfd, ".", 0, 0, dirabs, sizeof(dirabs), &dm, drel, sizeof(drel));
+                if (dino) inode_decref(dino);
+                if (dirabs[0]) { size_t p=0; while(dirabs[p]&&p+1<sizeof(nuse)){nuse[p]=dirabs[p];p++;} if(p==0||nuse[p-1]!='/'){if(p+1<sizeof(nuse))nuse[p++]='/';} size_t j=0; while(newp[j]&&p+1<sizeof(nuse)){nuse[p++]=newp[j++];} nuse[p]=0; nu=nuse; }
+            }
+        }
+        char oabs[VFS_PATH_MAX], nabs[VFS_PATH_MAX], orel[VFS_PATH_MAX], nrel[VFS_PATH_MAX];
+        struct mount *om=NULL,*nm=NULL; orel[0]=nrel[0]=0;
+        if (resolve_for_mutation(t, ou, oabs, sizeof(oabs), &om, orel, sizeof(orel)) != 0) return (uint64_t)-ENOENT;
+        if (resolve_for_mutation(t, nu, nabs, sizeof(nabs), &nm, nrel, sizeof(nrel)) != 0) return (uint64_t)-ENOENT;
+        if (om != nm) return (uint64_t)-EXDEV;
+        if (!om->writable || !om->ops || !om->ops->rename) return (uint64_t)-EROFS;
+        int rc = om->ops->rename(om, orel, nrel);
+        return rc < 0 ? neg_errno(rc) : 0;
+    }
     case SYS_linkat:
     case SYS_statx:
-        return (uint64_t)-ENOSYS; /* TODO: implement *at variants */
+        return (uint64_t)-ENOSYS; /* TODO */
     case SYS_faccessat2:
         return t->cr3 ? sys_access_common(t, (int)(int32_t)f->rdi, f->rsi, f->rdx) : (uint64_t)-ENOENT;
     case SYS_getxattr:

@@ -920,7 +920,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         int err = 0;
         vf_exec = vfs_open(t, -1, path, O_RDONLY, 0, &err);
         if (!vf_exec) { serial_write("[exec] open fail "); serial_write(path); serial_write(" err="); serial_write_dec64((uint64_t)(-err)); serial_write("\n"); return neg_errno(err ? err : -ENOENT); }
-        if (vf_exec->ino->kind != INODE_FILE || vf_exec->ino->size > 64ULL * 1024 * 1024) {
+        if (vf_exec->ino->kind != INODE_FILE || vf_exec->ino->size > 256ULL * 1024 * 1024) {
             file_decref(vf_exec);
             return (uint64_t)-EINVAL;
         }

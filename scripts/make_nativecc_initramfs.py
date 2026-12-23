@@ -54,8 +54,12 @@ for f in ['libc.a','crt1.o','crti.o','crtn.o','Scrt1.o','rcrt1.o']:
 # sample sources
 hello_c = b'#include <stdio.h>\nint main(void){ printf("native C compile+run on xnu_xp\\n"); return 0; }\n'
 specs.append((b'/etc/hello.c', hello_c))
-hello_cpp = b'#include <stdio.h>\nint main(){ printf("native C++ compile+run on xnu_xp\\n"); return 0; }\n'
+hello_cpp = b'#include <iostream>\nint main(){ std::cout << "native C++ compile+run on xnu_xp" << std::endl; return 0; }\n'
 specs.append((b'/etc/hello.cpp', hello_cpp))
+hello_m = b'#import <stdio.h>\nint main(void){ printf("native ObjC compile+run on xnu_xp\\n"); return 0; }\n'
+specs.append((b'/etc/hello.m', hello_m))
+hello_mm = b'#include <stdio.h>\nint main(){ printf("native ObjC++ compile+run on xnu_xp\\n"); return 0; }\n'
+specs.append((b'/etc/hello.mm', hello_mm))
 # encode
 header_size = 8 + 4 + ENTRY.size * len(specs)
 payload=bytearray(); entries=bytearray(); offset=header_size

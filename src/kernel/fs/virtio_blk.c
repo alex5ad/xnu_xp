@@ -101,6 +101,8 @@ struct virtio_blk {
     unsigned char *bounce; /* heap (HHDM) sector bounce buffer */
 };
 
+#define VIRTIO_BLK_BOUNCE (64 * 1024)
+
 #define VIRTQ_DESC_F_NEXT 1
 #define VIRTQ_DESC_F_WRITE 2
 
@@ -113,20 +115,15 @@ static uint8_t blk_status_get(struct virtio_blk *vb) {
 
 static int virtio_submit(struct virtio_blk *vb, int is_write, uint64_t lba,
                          uint32_t count, void *buf) {
-    /* Chain: desc0 = header (out), then one desc per sector is wasteful;
-     * instead desc1 = whole data buffer (contiguous bounce handled by
-     * caller per sector), desc2 = status byte. Caller passes one sector
-     * at a time for simplicity: count must be 1 here. */
-    (void)count;
+    uint32_t bytes = count * 512;
+    if (bytes == 0 || bytes > VIRTIO_BLK_BOUNCE) return -1;
     vb->hdr.type = is_write ? 1 : 0;
     vb->hdr.reserved = 0;
     vb->hdr.sector = lba;
     vb->status = 0xFF;
 
     uint64_t hdr_phys = vmm_virt_to_phys(&vb->hdr);
-    /* Copy through the bounce buffer: caller buffers may live on a
-     * non-HHDM stack, whose virt->phys translation would be bogus. */
-    if (is_write) memcpy(vb->bounce, buf, 512);
+    if (is_write) memcpy(vb->bounce, buf, bytes);
     uint64_t buf_phys = vmm_virt_to_phys(vb->bounce);
     uint64_t st_phys = vmm_virt_to_phys(&vb->status);
 
@@ -136,7 +133,7 @@ static int virtio_submit(struct virtio_blk *vb, int is_write, uint64_t lba,
     vb->desc[0].next = 1;
 
     vb->desc[1].addr = buf_phys;
-    vb->desc[1].len = 512;
+    vb->desc[1].len = bytes;
     vb->desc[1].flags = VIRTQ_DESC_F_NEXT | (is_write ? 0 : VIRTQ_DESC_F_WRITE);
     vb->desc[1].next = 2;
 
@@ -154,7 +151,6 @@ static int virtio_submit(struct virtio_blk *vb, int is_write, uint64_t lba,
     __atomic_thread_fence(__ATOMIC_RELEASE);
     outw_io(vb->io_base + 0x10, 0); /* notify queue 0 */
 
-    /* Poll the used ring (bounded spin). */
     for (uint64_t spin = 0; spin < 5000000ULL; spin++) {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (vb->used->idx != vb->last_used_idx) break;
@@ -167,15 +163,18 @@ static int virtio_submit(struct virtio_blk *vb, int is_write, uint64_t lba,
     (void)e;
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (vb->status != 0) return -1;
-    if (!is_write) memcpy(buf, vb->bounce, 512);
+    if (!is_write) memcpy(buf, vb->bounce, bytes);
     return 0;
 }
 
 static int vb_read(struct blkdev *b, uint64_t lba, uint32_t count, void *buf) {
     struct virtio_blk *vb = (struct virtio_blk *)b->priv;
     unsigned char *p = (unsigned char *)buf;
-    for (uint32_t i = 0; i < count; i++) {
-        if (virtio_submit(vb, 0, lba + i, 1, p + i * 512) != 0) return -1;
+    uint32_t max = VIRTIO_BLK_BOUNCE / 512;
+    while (count > 0) {
+        uint32_t n = count > max ? max : count;
+        if (virtio_submit(vb, 0, lba, n, p) != 0) return -1;
+        lba += n; p += n * 512; count -= n;
     }
     return 0;
 }
@@ -184,9 +183,11 @@ static int vb_write(struct blkdev *b, uint64_t lba, uint32_t count,
                     const void *buf) {
     struct virtio_blk *vb = (struct virtio_blk *)b->priv;
     const unsigned char *p = (const unsigned char *)buf;
-    for (uint32_t i = 0; i < count; i++) {
-        if (virtio_submit(vb, 1, lba + i, 1, (void *)(p + i * 512)) != 0)
-            return -1;
+    uint32_t max = VIRTIO_BLK_BOUNCE / 512;
+    while (count > 0) {
+        uint32_t n = count > max ? max : count;
+        if (virtio_submit(vb, 1, lba, n, (void *)p) != 0) return -1;
+        lba += n; p += n * 512; count -= n;
     }
     return 0;
 }
@@ -222,7 +223,7 @@ int virtio_blk_init(struct blkdev *out) {
 
     struct virtio_blk *vb = (struct virtio_blk *)kzalloc(sizeof(*vb));
     if (!vb) return -1;
-    vb->bounce = (unsigned char *)kmalloc(512);
+    vb->bounce = (unsigned char *)kmalloc(VIRTIO_BLK_BOUNCE);
     if (!vb->bounce) { kfree(vb); return -1; }
     vb->io_base = (uint16_t)io_base;
 

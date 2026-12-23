@@ -921,6 +921,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         vf_exec = vfs_open(t, -1, path, O_RDONLY, 0, &err);
         if (!vf_exec) { serial_write("[exec] open fail "); serial_write(path); serial_write(" err="); serial_write_dec64((uint64_t)(-err)); serial_write("\n"); return neg_errno(err ? err : -ENOENT); }
         if (vf_exec->ino->kind != INODE_FILE || vf_exec->ino->size > 256ULL * 1024 * 1024) {
+            serial_write("[exec] bad kind/size kind="); serial_write_dec64(vf_exec->ino->kind); serial_write(" size="); serial_write_dec64(vf_exec->ino->size); serial_write("\n");
             file_decref(vf_exec);
             return (uint64_t)-EINVAL;
         }
@@ -929,12 +930,14 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
 
     uint64_t *new_pml4 = vmm_new_user_pml4();
     if (!new_pml4) {
+        serial_write("[exec] no pml4\n");
         if (vf_exec) file_decref(vf_exec);
         return (uint64_t)-ENOMEM;
     }
     struct elf_image img;
     int load_rc;
     if (vf_exec) {
+        serial_write("[exec] loading vfs elf size="); serial_write_dec64(size); serial_write("\n");
         load_rc = elf_load_user_from_vfs(new_pml4, vf_exec, size, &img);
         file_decref(vf_exec);
     } else {

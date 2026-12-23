@@ -201,23 +201,61 @@ int elf_load_user_from_vfs(uint64_t *pml4, struct file *file, size_t size,
         uint64_t va_start = align_down(seg_va, PAGE_SIZE);
         uint64_t va_end = align_up(mem_end, PAGE_SIZE);
         uint64_t flags = flags_for(ph->p_flags);
-        for (uint64_t va = va_start; va < va_end; va += PAGE_SIZE) {
-            paddr_t pa = vmm_user_va_to_phys(pml4, va);
-            int reused = (pa != 0);
-            if (!reused) { pa = pmm_alloc_page(); if (!pa) return -1; }
-            pa &= PAGE_MASK;
-            vmm_map_page_in(pml4, va, pa, flags);
-            uint8_t *dst = (uint8_t *)(HHDM_BASE + pa);
-            if (!reused) memset(dst, 0, PAGE_SIZE);
-            uint64_t copy_start = seg_va > va ? seg_va : va;
-            uint64_t copy_end = file_end < va + PAGE_SIZE ? file_end : va + PAGE_SIZE;
-            if (copy_end > copy_start) {
-                uint64_t off = ph->p_offset + (copy_start - seg_va);
-                if (vfs_read_exact(file, off, dst + (copy_start - va), (size_t)(copy_end - copy_start)) != 0) return -1;
+        /* read file data in larger chunks for speed */
+        static uint8_t iobuf[65536];
+        for (uint64_t va = va_start; va < va_end; ) {
+            /* map pages for this chunk */
+            uint64_t chunk_va = va;
+            uint64_t chunk_end = va + sizeof(iobuf);
+            if (chunk_end > va_end) chunk_end = va_end;
+            /* ensure pages mapped */
+            for (uint64_t mva = chunk_va; mva < chunk_end; mva += PAGE_SIZE) {
+                paddr_t pa = vmm_user_va_to_phys(pml4, mva);
+                int reused = (pa != 0);
+                if (!reused) { pa = pmm_alloc_page(); if (!pa) return -1; }
+                pa &= PAGE_MASK;
+                vmm_map_page_in(pml4, mva, pa, flags);
+                uint8_t *dst = (uint8_t *)(HHDM_BASE + pa);
+                if (!reused) memset(dst, 0, PAGE_SIZE);
             }
-            uint64_t zero_start = file_end > va ? file_end : va;
-            uint64_t zero_end = mem_end < va + PAGE_SIZE ? mem_end : va + PAGE_SIZE;
-            if (zero_end > zero_start) memset(dst + (zero_start - va), 0, (size_t)(zero_end - zero_start));
+            /* copy file bytes that fall within [chunk_va, chunk_end) */
+            uint64_t copy_start = seg_va > chunk_va ? seg_va : chunk_va;
+            uint64_t copy_end2 = file_end < chunk_end ? file_end : chunk_end;
+            if (copy_end2 > copy_start) {
+                uint64_t off = ph->p_offset + (copy_start - seg_va);
+                size_t need = (size_t)(copy_end2 - copy_start);
+                if (need > sizeof(iobuf)) need = sizeof(iobuf);
+                if (vfs_read_exact(file, off, iobuf, need) != 0) return -1;
+                size_t done = 0;
+                while (done < need) {
+                    uint64_t d_va = copy_start + done;
+                    uint64_t page = d_va & ~0xFFFULL;
+                    size_t page_off = (size_t)(d_va - page);
+                    size_t can = PAGE_SIZE - page_off;
+                    if (can > need - done) can = need - done;
+                    paddr_t pa = vmm_user_va_to_phys(pml4, page);
+                    uint8_t *dst = (uint8_t *)(HHDM_BASE + (pa & PAGE_MASK));
+                    memcpy(dst + page_off, iobuf + done, can);
+                    done += can;
+                }
+            }
+            /* zero BSS range in this chunk */
+            uint64_t zero_start = file_end > chunk_va ? file_end : chunk_va;
+            uint64_t zero_end = mem_end < chunk_end ? mem_end : chunk_end;
+            if (zero_end > zero_start) {
+                uint64_t z = zero_start;
+                while (z < zero_end) {
+                    uint64_t page = z & ~0xFFFULL;
+                    size_t page_off = (size_t)(z - page);
+                    size_t can = PAGE_SIZE - page_off;
+                    if (can > (size_t)(zero_end - z)) can = (size_t)(zero_end - z);
+                    paddr_t pa = vmm_user_va_to_phys(pml4, page);
+                    uint8_t *dst = (uint8_t *)(HHDM_BASE + (pa & PAGE_MASK));
+                    memset(dst + page_off, 0, can);
+                    z += can;
+                }
+            }
+            va = chunk_end;
         }
     }
 

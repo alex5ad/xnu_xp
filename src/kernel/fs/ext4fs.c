@@ -48,16 +48,14 @@ static int read_block(struct ext4_mount *m, uint64_t block, void *buf){
             return 0;
         }
         uint64_t lba = m->part_lba + (block * 2);
-        if (m->blk.read(&m->blk, lba, 1, e->data) != 0) return -EIO;
-        if (m->blk.read(&m->blk, lba+1, 1, e->data+512) != 0) return -EIO;
+        if (m->blk.read(&m->blk, lba, 2, e->data) != 0) return -EIO;
         e->block = block; e->valid = 1;
         memcpy(buf, e->data, 1024);
         return 0;
     }
     uint64_t lba = m->part_lba + (block * (m->block_size/512));
     uint32_t count = m->block_size/512;
-    unsigned char *p=(unsigned char*)buf;
-    for(uint32_t i=0;i<count;i++) if(m->blk.read(&m->blk,lba+i,1,p+i*512)!=0) return -EIO;
+    if (m->blk.read(&m->blk, lba, count, buf) != 0) return -EIO;
     return 0;
 }
 

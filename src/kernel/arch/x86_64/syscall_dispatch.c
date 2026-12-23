@@ -1199,7 +1199,6 @@ static uint64_t sys_uname(struct task *t, struct user_context *f) {
 uint64_t syscall_dispatch(struct user_context *f) {
     struct task *t = sched_current();
     if (!t) return (uint64_t)-ENOSYS;
-
     switch (f->rax) {
     case SYS_write:
         return t->cr3 ? sys_write_file(t, f) : (uint64_t)-EBADF;
@@ -1400,6 +1399,20 @@ uint64_t syscall_dispatch(struct user_context *f) {
         return 022; /* stub */
     case SYS_madvise:
         return 0; /* advisory no-op */
+    case 290: /* eventfd2 - minimal stub */
+    case 291: /* epoll_create1 - minimal stub */ {
+        /* Return a dummy fd (dup of /dev/null) so runtimes can proceed. */
+        int err = 0;
+        struct file *fdev = vfs_open(t, -1, "/dev/null", O_RDWR, 0, &err);
+        if (!fdev) return neg_errno(err ? err : -ENOSYS);
+        int fd = fd_alloc(t, fdev);
+        if (fd < 0) { file_decref(fdev); return (uint64_t)-EMFILE; }
+        fdev->flags = O_RDWR;
+        return (uint64_t)fd;
+    }
+    case 233: /* epoll_ctl */ return 0;
+    case 232: /* epoll_wait */
+    case 281: /* epoll_pwait */ return 0; /* no events */
     case SYS_sigaltstack:
         return 0; /* stub */
     case SYS_rt_sigpending:

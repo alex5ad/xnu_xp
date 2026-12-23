@@ -23,8 +23,8 @@ Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user
 | Language | Status | Proof |
 |---|---|---|
 | C | **Proven (end-to-end)** | TCC (static Linux binary) compiled+linked `/etc/hello.c` against musl sysroot on xnu_xp (`-static ...`), produced `/tmp/hello`, and xnu_xp executed it (`native C compile+run on xnu_xp`). |
-| C++ | **Proven (end-to-end)** | On-OS `cc1plus` + `as` + `collect2/ld` (musl-native GCC toolchain, mounted from ext2) compiled+linked `hello.cpp` (`iostream`) to `/tmp/hello_cpp`; xnu_xp executed it (`native C++ compile+run on xnu_xp`). `g++ --version` also runs on xnu_xp. |
-| Obj-C / Obj-C++ | Next | Current packaged GCC has no ObjC/ObjC++ frontend/runtime; needs ObjC-capable compiler + libobjc runtime packaged for on-OS use. |
+| C++ | **Done (end-to-end, proven)** | On-OS `cc1plus` + `as` + `collect2/ld` (musl-native GCC toolchain, mounted from ext2) compiled+linked `hello.cpp` (`iostream`) to `/tmp/hello_cpp`; xnu_xp executed it (`native C++ compile+run on xnu_xp`). `g++ --version` also runs on xnu_xp. |
+| Obj-C / Obj-C++ | In progress | Needs ObjC-capable compiler + libobjc runtime packaged for on-OS use. Current musl-native GCC build has no ObjC/ObjC++ frontend. |
 
 Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI subset (no dynamic loader/PT_INTERP). The full C++ toolchain is packaged on an ext2 disk image (not committed).
 

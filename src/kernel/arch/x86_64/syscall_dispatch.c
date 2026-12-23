@@ -1615,6 +1615,7 @@ uint64_t syscall_dispatch(struct user_context *f) {
     case SYS_linkat:
     case SYS_statx:
         return (uint64_t)-ENOSYS; /* TODO */
+    case 73: /* flock - advisory, no-op */ return 0;
     case SYS_faccessat2:
         return t->cr3 ? sys_access_common(t, (int)(int32_t)f->rdi, f->rsi, f->rdx) : (uint64_t)-ENOENT;
     case SYS_getxattr:

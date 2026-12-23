@@ -146,7 +146,7 @@ int elf_load_user_into(uint64_t *pml4, const void *image, size_t size,
     }
 
     uint64_t stack_top = 0x00007FFFFFF00000ULL;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 2048; i++) { /* 8MB initial user stack */
         uint64_t va = stack_top - (uint64_t)(i + 1) * PAGE_SIZE;
         if (vmm_map_user_page(pml4, va, PTE_WRITE | PTE_NX) != 0) return -1;
     }
@@ -281,7 +281,7 @@ int elf_load_user_from_vfs(uint64_t *pml4, struct file *file, size_t size,
     }
 
     uint64_t stack_top = 0x00007FFFFFF00000ULL;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 2048; i++) { /* 8MB initial user stack */
         uint64_t va = stack_top - (uint64_t)(i + 1) * PAGE_SIZE;
         if (vmm_map_user_page(pml4, va, PTE_WRITE | PTE_NX) != 0) return -1;
     }

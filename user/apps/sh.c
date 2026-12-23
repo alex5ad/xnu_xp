@@ -7,6 +7,9 @@ extern void *memset(void *d, int c, unsigned long n);
 static void out(const char *s) { (void)write(1, s, strlen(s)); }
 static void outn(const char *s, unsigned long n) { (void)write(1, s, n); }
 
+static char g_env[8][128];
+static int g_envc = 0;
+
 static int eq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
     return *a == *b;
@@ -103,8 +106,11 @@ static int run_external(int argc, char **argv) {
     }
     long pid = syscall1(SYS_clone, 17 /* SIGCHLD */);
     if (pid == 0) {
-        char *empty_env[] = {(char *)0};
-        execve(full, argv, empty_env);
+        char *envp[9];
+        int ei = 0;
+        for (int i = 0; i < g_envc && ei < 8; i++) envp[ei++] = g_env[i];
+        envp[ei] = (char *)0;
+        execve(full, argv, envp);
         syscall1(SYS_exit, 127);
     }
     if (pid < 0) { out("sh: fork failed\n"); return 1; }
@@ -130,6 +136,24 @@ static int run_cmd(int argc, char **argv) {
     if (eq(argv[0], "help")) {
         out("commands: help echo pwd cd ls cat uname exit\n");
         out("external: /path/to/program or /bin/NAME ; and > redir supported\n");
+        return 0;
+    }
+    if (eq(argv[0], "export")) {
+        for (int i = 1; i < argc && g_envc < 8; i++) {
+            int j = 0; while (argv[i][j] && j < 127) { g_env[g_envc][j] = argv[i][j]; j++; }
+            g_env[g_envc][j] = 0;
+            /* update existing */
+            int found = -1;
+            for (int k = 0; k < g_envc; k++) {
+                int m = 0; while (g_env[k][m] && g_env[k][m] != '=' && argv[i][m] && argv[i][m] != '=' && g_env[k][m] == argv[i][m]) m++;
+                if (g_env[k][m] == '=' && argv[i][m] == '=') { found = k; break; }
+            }
+            if (found >= 0) {
+                for (int m = 0; m <= j; m++) g_env[found][m] = g_env[g_envc][m];
+            } else {
+                g_envc++;
+            }
+        }
         return 0;
     }
     if (eq(argv[0], "echo")) {

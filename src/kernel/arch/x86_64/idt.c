@@ -111,6 +111,18 @@ void isr_dispatch(struct registers *r) {
         return;
     }
     if (r->vector == 14) {
+        if (r->error_code & 4) {
+            /* User-mode page fault: kill the process, don't panic kernel. */
+            serial_write("\n[FAULT] user #PF rip=");
+            serial_write_hex64(r->rip);
+            serial_write(" cr2=");
+            { uint64_t cr2; __asm__ volatile("mov %%cr2,%0":"=r"(cr2)); serial_write_hex64(cr2); }
+            serial_write(" err="); serial_write_hex64(r->error_code);
+            serial_write("\n");
+            extern void sched_exit_current_with_code(int code);
+            sched_exit_current_with_code(139);
+            return;
+        }
         serial_write("\n[FAULT] #PF Page Fault\n");
         dump_registers(r);
         panic("Unhandled page fault", r->error_code);

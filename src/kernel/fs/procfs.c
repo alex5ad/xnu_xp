@@ -233,15 +233,29 @@ static struct inode *proc_lookup(struct mount *mnt, const char *rel,
         const char *rest = NULL;
         int is_status = 0;
         int is_self_dir = 0;
+        int is_exe = 0;
         if (str_eq(rel, "/self/status")) is_status = 1;
+        else if (str_eq(rel, "/self/exe")) is_exe = 1;
         else if (parse_pid_prefix(rel, &rest) == curpid) {
             if (rest && rest[0] == 0) is_self_dir = 1;
             else if (rest && str_eq(rest, "/status")) is_status = 1;
+            else if (rest && str_eq(rest, "/exe")) is_exe = 1;
         }
         if (is_self_dir) {
             struct proc_file *d = (struct proc_file *)kzalloc(sizeof(*d));
             if (!d) return NULL;
             return inode_new(INODE_DIR, 0555, 0, 0, &proc_dir_ops, d, mnt, 3006);
+        }
+        if (is_exe) {
+            const char *p = (cur && cur->exe_path[0]) ? cur->exe_path : "/init";
+            size_t tl = strlen(p);
+            char *copy = (char *)kmalloc(tl + 1);
+            if (!copy) return NULL;
+            memcpy(copy, p, tl + 1);
+            struct inode *ino = inode_new(INODE_LINK, 0777, tl, 0, &proc_file_ops, NULL, mnt, 3008);
+            if (!ino) { kfree(copy); return NULL; }
+            ino->linkname = copy;
+            return ino;
         }
         if (is_status) {
             char *data = gen_status();

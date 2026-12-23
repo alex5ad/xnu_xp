@@ -119,6 +119,7 @@ struct task {
     char cwd[VFS_PATH_MAX];
 
     char name[32];
+    char exe_path[128];
 };
 
 void sched_init(void);

@@ -959,6 +959,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     t->brk = img.brk_start;
     t->brk_limit = img.brk_start + MAX_BRK_GROWTH;
     t->user_stack_top = img.user_stack_top;
+    { size_t n=strlen(path); if(n>=sizeof(t->exe_path)) n=sizeof(t->exe_path)-1; memcpy(t->exe_path,path,n); t->exe_path[n]=0; }
 
     /* Build initial user stack: argc, argv[], NULL, envp[], NULL, strings. */
     uint64_t sp = img.user_stack_top;

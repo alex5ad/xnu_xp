@@ -1247,7 +1247,8 @@ uint64_t syscall_dispatch(struct user_context *f) {
         /* Implement vfork as fork (no shared addr space). Good enough for compat. */
         return (uint64_t)task_clone_user(f, NULL);
     case SYS_clone:
-        /* No real threads; best-effort: treat thread-like clone as fork. */
+        if (f->rdi & (0x00010000ULL /*CLONE_THREAD*/ | 0x00000100ULL /*CLONE_VM*/))
+            return (uint64_t)task_clone_thread(f, f->rdi, f->rsi, f->rdx, f->r10, f->r8);
         return (uint64_t)task_clone_user(f, NULL);
     case SYS_execve:
         return sys_execve(t, f);
@@ -1284,6 +1285,7 @@ uint64_t syscall_dispatch(struct user_context *f) {
         sched_yield();
         return 0;
     case SYS_set_tid_address:
+        t->clear_child_tid = f->rdi;
         if (f->rdi && vmm_user_range_valid(t->cr3, f->rdi, 4, 1)) {
             uint32_t zero = 0;
             vmm_copy_to_user(task_pml4(t), f->rdi, &zero, sizeof(zero));
@@ -1292,12 +1294,27 @@ uint64_t syscall_dispatch(struct user_context *f) {
     case SYS_set_robust_list:
         return 0;
     case SYS_exit:
-    case SYS_exit_group:
+    case SYS_exit_group: {
+        if (t->clear_child_tid && vmm_user_range_valid(t->cr3, t->clear_child_tid, 4, 1)) {
+            uint32_t zero = 0;
+            vmm_copy_to_user(task_pml4(t), t->clear_child_tid, &zero, sizeof(zero));
+            uint64_t flags = spin_lock_irqsave(&futex_lock);
+            for (int i = 0; i < MAX_FUTEX_WAITERS; i++) {
+                if (futex_waiters[i].used && futex_waiters[i].addr == t->clear_child_tid) {
+                    struct task *w = futex_waiters[i].task;
+                    futex_waiters[i].used = 0;
+                    sched_wake_task(w);
+                    break;
+                }
+            }
+            spin_unlock_irqrestore(&futex_lock, flags);
+        }
         serial_write("[syscall] exit code=");
         serial_write_dec64(f->rdi & 0xFF);
         serial_write("\n");
         sched_exit_current_with_code((int)(f->rdi & 0xFF));
         return 0;
+    }
     case SYS_open:
         return t->cr3 ? sys_open_common(t, -1, f->rdi, f->rsi, f->rdx)
                       : (uint64_t)-ENOSYS;

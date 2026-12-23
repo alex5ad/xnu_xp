@@ -118,6 +118,10 @@ struct task {
     struct file *fdtab[MAX_FD];
     char cwd[VFS_PATH_MAX];
 
+    /* Thread/clone compat. */
+    uint32_t *mm_refs;         /* shared refcount for CLONE_VM; NULL => sole owner */
+    uint64_t clear_child_tid;  /* CLONE_CHILD_CLEARTID user addr */
+
     char name[32];
     char exe_path[128];
 };
@@ -141,6 +145,8 @@ void sched_wake_task(struct task *t);
 /* Process helpers used by the Linux syscall layer. */
 struct task *task_by_pid(int pid);
 int task_clone_user(struct user_context *f, struct task **child_out);
+int task_clone_thread(struct user_context *f, uint64_t flags, uint64_t child_stack,
+                      uint64_t ptid, uint64_t ctid, uint64_t tls);
 void task_reap(struct task *t);
 int task_add_vma(struct task *t, vaddr_t base, uint64_t len, uint64_t flags,
                  enum vma_kind kind);

@@ -125,6 +125,97 @@ int task_clone_user(struct user_context *f, struct task **child_out) {
     return child->id;
 }
 
+#define CLONE_VM             0x00000100ULL
+#define CLONE_THREAD         0x00010000ULL
+#define CLONE_SETTLS         0x00080000ULL
+#define CLONE_PARENT_SETTID  0x00100000ULL
+#define CLONE_CHILD_CLEARTID 0x00200000ULL
+#define CLONE_CHILD_SETTID   0x01000000ULL
+
+int task_clone_thread(struct user_context *f, uint64_t flags, uint64_t child_stack,
+                      uint64_t ptid, uint64_t ctid, uint64_t tls) {
+    struct task *parent = sched_current();
+    if (!parent || !parent->cr3 || !f) return -22;
+
+    /* Only used for thread-like clones; fork path stays in task_clone_user. */
+    struct task *child = task_create_kernel("thread", fork_child_stub, NULL);
+    if (!child) return -11;
+
+    int slot = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (!parent->children[i]) { slot = i; break; }
+    }
+    if (slot < 0) {
+        kfree(child->kernel_stack_base);
+        memset(child, 0, sizeof(*child));
+        child->state = TASK_UNUSED;
+        return -11;
+    }
+
+    /* Shared mm */
+    if (parent->mm_refs) {
+        __atomic_add_fetch(parent->mm_refs, 1, __ATOMIC_SEQ_CST);
+        child->mm_refs = parent->mm_refs;
+    } else {
+        uint32_t *refs = (uint32_t *)kmalloc(sizeof(uint32_t));
+        if (!refs) {
+            kfree(child->kernel_stack_base);
+            memset(child, 0, sizeof(*child));
+            child->state = TASK_UNUSED;
+            return -12;
+        }
+        *refs = 2;
+        parent->mm_refs = refs;
+        child->mm_refs = refs;
+    }
+
+    child->parent = parent;
+    fdtab_copy(child, parent);
+    child->cr3 = parent->cr3; /* shared address space */
+    child->user_rip = f->rip;
+    child->user_rsp = child_stack ? child_stack : f->user_rsp;
+    child->user_rax = 0;
+    child->user_stack_top = parent->user_stack_top;
+    child->brk_start = parent->brk_start;
+    child->brk = parent->brk;
+    child->brk_limit = parent->brk_limit;
+    child->sig = parent->sig;
+    child->sig.pending = 0;
+    child->fs_base = (flags & CLONE_SETTLS) ? tls : parent->fs_base;
+    child->clear_child_tid = (flags & CLONE_CHILD_CLEARTID) ? ctid : 0;
+    child->vmas = NULL; /* shared mm owner tracks vmas */
+    {
+        size_t n=0; const char *p=parent->exe_path;
+        while(p[n] && n+1<sizeof(child->exe_path)){child->exe_path[n]=p[n]; n++;}
+        child->exe_path[n]=0;
+    }
+
+    if ((flags & CLONE_PARENT_SETTID) && ptid) {
+        int tid = child->id;
+        vmm_copy_to_user((uint64_t *)(HHDM_BASE + parent->cr3), ptid, &tid, sizeof(tid));
+    }
+    if ((flags & CLONE_CHILD_SETTID) && ctid) {
+        int tid = child->id;
+        vmm_copy_to_user((uint64_t *)(HHDM_BASE + child->cr3), ctid, &tid, sizeof(tid));
+    }
+
+    struct user_context cf = *f;
+    cf.rax = 0;
+    if (child_stack) cf.user_rsp = child_stack;
+    uint64_t *sp = (uint64_t *)child->kernel_stack_top;
+    for (int i = 15; i >= 0; i--) *(--sp) = ((uint64_t *)&cf)[i];
+    *(--sp) = (uint64_t)syscall_resume_user;
+    for (int i = 0; i < 6; i++) *(--sp) = 0;
+    child->rsp = (uint64_t)sp;
+    child->state = TASK_RUNNABLE;
+
+    parent->children[slot] = child;
+    serial_write("[proc] thread child pid=");
+    serial_write_dec64(child->id);
+    serial_write("\n");
+    return child->id;
+}
+
 void task_reap(struct task *t) {
     if (!t) return;
     struct task *parent = t->parent;
@@ -136,13 +227,20 @@ void task_reap(struct task *t) {
 
     task_free_vmas(t);
     uint64_t pml4_phys = t->cr3;
+    uint32_t *mm_refs = t->mm_refs;
     void *stack = t->kernel_stack_base;
     uint64_t id = t->id;
     memset(t, 0, sizeof(*t));
     t->state = TASK_UNUSED;
     t->id = 0;
 
-    if (pml4_phys) vmm_destroy_user_pml4((uint64_t *)(HHDM_BASE + pml4_phys));
+    int destroy_mm = 1;
+    if (mm_refs) {
+        uint32_t prev = __atomic_sub_fetch(mm_refs, 1, __ATOMIC_SEQ_CST);
+        if (prev > 0) destroy_mm = 0;
+        else kfree(mm_refs);
+    }
+    if (destroy_mm && pml4_phys) vmm_destroy_user_pml4((uint64_t *)(HHDM_BASE + pml4_phys));
     if (stack) kfree(stack);
 
     serial_write("[proc] reaped pid=");

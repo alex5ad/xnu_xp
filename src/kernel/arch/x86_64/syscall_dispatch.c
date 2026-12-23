@@ -1242,9 +1242,7 @@ uint64_t syscall_dispatch(struct user_context *f) {
         /* Implement vfork as fork (no shared addr space). Good enough for compat. */
         return (uint64_t)task_clone_user(f, NULL);
     case SYS_clone:
-        if (f->rdi & ~(0xFFULL | 17ULL)) return (uint64_t)-EINVAL;
-        if ((f->rdi & 17ULL) != 17ULL && (f->rdi & 0xFFULL) != 17ULL)
-            return (uint64_t)-EINVAL;
+        /* No real threads; best-effort: treat thread-like clone as fork. */
         return (uint64_t)task_clone_user(f, NULL);
     case SYS_execve:
         return sys_execve(t, f);
@@ -1461,7 +1459,36 @@ uint64_t syscall_dispatch(struct user_context *f) {
             return neg_errno(file->ino->ops->truncate(file->ino, f->rsi));
         return 0;
     }
-    case SYS_mkdirat:
+    case SYS_mkdirat: {
+        char path[VFS_PATH_MAX];
+        if (copy_path_arg(t, f->rsi, path, sizeof(path)) != 0) return (uint64_t)-EFAULT;
+        int dirfd = (int)(int32_t)f->rdi;
+        char abspath[VFS_PATH_MAX];
+        struct mount *mnt = NULL;
+        char rel[VFS_PATH_MAX]; rel[0]=0;
+        /* mkdir -p style for toolchain cache dirs */
+        char tmp[VFS_PATH_MAX];
+        size_t n = strlen(path); if (n >= sizeof(tmp)) return (uint64_t)-36;
+        memcpy(tmp, path, n+1);
+        for (size_t i = 1; i <= n; i++) {
+            if (tmp[i] == '/' || tmp[i] == 0) {
+                char c = tmp[i]; tmp[i] = 0;
+                struct inode *ex = vfs_lookup(t, dirfd, tmp, 0, 0, abspath, sizeof(abspath), &mnt, rel, sizeof(rel));
+                if (ex) { inode_decref(ex); tmp[i]=c; continue; }
+                if (resolve_for_mutation(t, tmp, abspath, sizeof(abspath), &mnt, rel, sizeof(rel)) == 0 && mnt->writable && mnt->ops && mnt->ops->mkdir) {
+                    (void)mnt->ops->mkdir(mnt, rel, 0755);
+                }
+                tmp[i] = c;
+            }
+        }
+        struct inode *existing = vfs_lookup(t, dirfd, path, 0, 0, abspath, sizeof(abspath), &mnt, rel, sizeof(rel));
+        if (existing) { int isdir = (existing->kind == INODE_DIR); inode_decref(existing); return isdir ? 0 : (uint64_t)-EEXIST; }
+        if (resolve_for_mutation(t, path, abspath, sizeof(abspath), &mnt, rel, sizeof(rel)) != 0) return (uint64_t)-ENOENT;
+        if (!mnt->writable || !mnt->ops || !mnt->ops->mkdir) return (uint64_t)-EROFS;
+        int rc = mnt->ops->mkdir(mnt, rel, f->rdx ? (uint32_t)f->rdx : 0755);
+        if (rc == -17) return 0;
+        return rc < 0 ? neg_errno(rc) : 0;
+    }
     case SYS_unlinkat:
     case SYS_renameat:
     case 316: /* renameat2 */

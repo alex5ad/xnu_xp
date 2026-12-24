@@ -130,4 +130,7 @@
 /* Phase 0: input event syscall (extension, not Linux) */
 #define SYS_input_event 441
 
+/* Phase 2: vblank wait (extension). n = number of timer ticks to wait. */
+#define SYS_fb_vblank_wait 442
+
 void syscall_init(void);

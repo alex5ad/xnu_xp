@@ -29,6 +29,9 @@ Provide the kernel-level display infrastructure that a display server
 2. **Vblank** (software/kernel-level):
    - A counter incremented at the display refresh rate.
    - A primitive to wait for the next vblank (e.g., `SYS_fb_vblank_wait(timeout)`).
+   - *Step taken (synthetic)*: `SYS_fb_vblank_wait(n)` (n = ticks) spins
+     until `g_timer_ticks` advances by `n`, giving a vsync-wait primitive.
+     This is not a hardware vblank; real KMS/vblank IRQ remains open.
 3. **Integration**:
    - Keep `/dev/fb0` as the dumb framebuffer device; KMS/DRM would own the
      mode/flip path and feed the fb.

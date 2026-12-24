@@ -1464,6 +1464,15 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
             return (uint64_t)-EFAULT;
         return 0;
     }
+    case SYS_fb_vblank_wait: {
+        /* Wait for the next vblank: spin until g_timer_ticks advances
+         * by n (n = ticks to wait). n==0 returns immediately. */
+        uint64_t n = f->rdi;
+        uint64_t start = g_timer_ticks;
+        while (g_timer_ticks - start < n)
+            __asm__ volatile("pause");
+        return 0;
+    }
     case SYS_openat:
         return t->cr3 ? sys_open_common(t, (int)(int32_t)f->rdi, f->rsi,
                                         f->rdx, f->r10)

@@ -283,12 +283,40 @@ struct fb_info_user_k {
     uint32_t stride;
     uint32_t bpp;
 };
+/* Phase 0: structured input event (evdev-like subset) */
+struct input_event {
+    uint16_t type;   /* EV_KEY = 1 */
+    uint16_t code;   /* PS/2 set-1 scancode & 0x7f */
+    uint16_t value;  /* 1 = press, 0 = release */
+    uint16_t pad;
+};
+
 extern void devfs_get_framebuffer(uint64_t *base, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *bpp);
+extern void devfs_set_framebuffer_mode(uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp);
+extern int devfs_input_next(struct input_event *ev); /* 1 = event, 0 = none */
+
+/* Phase 0: FB_SET_MODE ioctl (request 0x4601) */
+struct fb_mode_user_k {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t bpp;
+};
+
 
 static uint64_t sys_ioctl(struct task *t, struct user_context *f) {
     struct file *file = fd_get(t, (int)f->rdi);
     if (!file || !file->ino) return (uint64_t)-EBADF;
     uint64_t req = f->rsi;
+    /* framebuffer mode set ioctl */
+    if (file->ino->kind == INODE_CHRDEV && (file->ino->rdev >> 8) == 29 && req == 0x4601u) {
+        struct fb_mode_user_k mode;
+        if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(mode), 1)) return (uint64_t)-EFAULT;
+        if (vmm_copy_from_user(task_pml4(t), f->rdx, &mode, sizeof(mode)) != 0)
+            return (uint64_t)-EFAULT;
+        devfs_set_framebuffer_mode(mode.width, mode.height, mode.stride, mode.bpp);
+        return 0;
+    }
     /* framebuffer info ioctl */
     if (file->ino->kind == INODE_CHRDEV && (file->ino->rdev >> 8) == 29 && req == 0x4600u) {
         struct fb_info_user_k info;
@@ -1425,6 +1453,17 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
     case SYS_open:
         return t->cr3 ? sys_open_common(t, -1, f->rdi, f->rsi, f->rdx)
                       : (uint64_t)-ENOSYS;
+    case SYS_input_event: {
+        /* Phase 0: return the next keyboard input event, if any.
+         * Returns 0 with EAGAIN if no event pending. */
+        struct input_event ev;
+        int have = devfs_input_next(&ev);
+        if (have <= 0) return (uint64_t)-EAGAIN;
+        if (!vmm_user_range_valid(t->cr3, f->rsi, sizeof(ev), 1)) return (uint64_t)-EFAULT;
+        if (vmm_copy_to_user(task_pml4(t), f->rsi, &ev, sizeof(ev)) != 0)
+            return (uint64_t)-EFAULT;
+        return 0;
+    }
     case SYS_openat:
         return t->cr3 ? sys_open_common(t, (int)(int32_t)f->rdi, f->rsi,
                                         f->rdx, f->r10)

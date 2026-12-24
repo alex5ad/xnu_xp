@@ -73,10 +73,93 @@ static int kbd_getc(void) {
         if (c >= 0) return c;
     }
 }
+
+/* Phase 0: structured input event (evdev-like subset) */
+struct input_event {
+    uint16_t type;   /* EV_KEY=1, EV_ABS=3 */
+    uint16_t code;   /* scancode&0x7f for EV_KEY; ABS_X=0/ABS_Y=1 for EV_ABS */
+    uint16_t value;  /* 1=press, 0=release (EV_KEY); axis value (EV_ABS) */
+    uint16_t pad;
+};
+static uint8_t kbd_pressed[128];
+
+/* ---- PS/2 set 1 mouse support (minimal) ----
+ * Packet: 3 bytes. b0 = 0xA0|m (m: bit0 left, bit1 right, bit2 middle),
+ * b1 = X (signed 8-bit), b2 = Y (signed 8-bit).
+ * evdev: EV_ABS=0x03, ABS_X=0x00, ABS_Y=0x01, SYN_REPORT=0x00.
+ */
+static int mouse_enabled = 0;
+static void kbd_mouse_enable(void) {
+    if (mouse_enabled) return;
+    unsigned char a = 0xA0, b = 0x01;
+    __asm__ volatile ("outb %0, %1" : : "a"(a), "Nd"(0x3F));
+    __asm__ volatile ("outb %0, %1" : : "a"(b), "Nd"(0x3F));
+    mouse_enabled = 1;
+}
+static int kbd_mouse_avail(void) {
+    unsigned char st = inb_kbd(0x3D);
+    return (st & 0x01) ? 1 : 0;
+}
+static void kbd_mouse_read(unsigned char *buf, int n) {
+    for (int i = 0; i < n; i++) buf[i] = inb_kbd(0x3D);
+}
+
+static int mouse_pending_y = 0;
+static int mouse_x = 0, mouse_y = 0;
+
+/* Get the next input event (keyboard or mouse).
+ * Returns 1 if an event was produced, 0 if none.
+ * A mouse packet yields two events: ABS_X (code 0) then ABS_Y (code 1). */
+int devfs_input_next(struct input_event *ev) {
+    if (!ev) return 0;
+
+    /* ABS_Y for a previously seen mouse packet */
+    if (mouse_pending_y) {
+        mouse_pending_y = 0;
+        ev->type = 3;      /* EV_ABS */
+        ev->code = 1;      /* ABS_Y */
+        ev->value = (uint16_t)(uint8_t)(int8_t)mouse_y;
+        ev->pad = 0;
+        return 1;
+    }
+
+    int sc = kbd_getc_raw();
+    if (sc >= 0) {
+        int code = sc & 0x7F;
+        if (code < 0 || code >= 128) return 0;
+        ev->type = 1;      /* EV_KEY */
+        ev->code = (uint16_t)code;
+        if (kbd_pressed[code]) {
+            ev->value = 0;    /* release */
+            kbd_pressed[code] = 0;
+        } else {
+            ev->value = 1;    /* press */
+            kbd_pressed[code] = 1;
+        }
+        ev->pad = 0;
+        return 1;
+    }
+
+    /* No keyboard scancode: poll the PS/2 mouse for a packet. */
+    kbd_mouse_enable();
+    if (!kbd_mouse_avail()) return 0;
+    unsigned char b[3];
+    kbd_mouse_read(b, 3);
+    mouse_x = (int)(int8_t)b[1];
+    mouse_y = (int)(int8_t)b[2];
+    mouse_pending_y = 1;
+
+    /* Emit ABS_X (code 0) for this packet now. */
+    ev->type = 3;      /* EV_ABS */
+    ev->code = 0;      /* ABS_X */
+    ev->value = (uint16_t)(uint8_t)(int8_t)mouse_x;
+    ev->pad = 0;
+    return 1;
+}
 #define EAGAIN 11
 
 
-enum dev_kind { DEV_NULL, DEV_ZERO, DEV_FULL, DEV_CONSOLE, DEV_FB, DEV_KBD };
+enum dev_kind { DEV_NULL, DEV_ZERO, DEV_FULL, DEV_CONSOLE, DEV_FB, DEV_KBD, DEV_INPUT };
 
 struct dev_info {
     const char *name;
@@ -93,6 +176,7 @@ static const struct dev_info devs[] = {
     {"tty", DEV_CONSOLE, (5ULL << 8) | 0, 0666},
     {"fb0", DEV_FB, (29ULL << 8) | 0, 0666},
     {"kbd0", DEV_KBD, (11ULL << 8) | 0, 0444},
+    {"input0", DEV_INPUT, (11ULL << 8) | 1, 0444},
 };
 
 struct fb_info {
@@ -115,6 +199,18 @@ void devfs_get_framebuffer(uint64_t *base, uint64_t *size, uint32_t *w, uint32_t
     if (h) *h = g_fb.height;
     if (stride) *stride = g_fb.stride;
     if (bpp) *bpp = g_fb.bpp;
+}
+
+/* Phase 0: set the framebuffer mode (virtual mode). size is computed as
+ * (height-1)*stride + stride, i.e. the framebuffer buffer size. */
+void devfs_set_framebuffer_mode(uint32_t width, uint32_t height, uint32_t stride, uint32_t bpp) {
+    if (width == 0 || height == 0 || stride == 0 || bpp == 0) return;
+    uint64_t size = ((uint64_t)(height - 1) * stride) + stride;
+    g_fb.width = width;
+    g_fb.height = height;
+    g_fb.stride = stride;
+    g_fb.bpp = bpp;
+    g_fb.size = size;
 }
 
 static const struct dev_info *find_dev(const char *rel) {
@@ -187,6 +283,22 @@ static int dev_read(struct file *f, void *buf, size_t len, size_t *out) {
         *out = done;
         return 0;
     }
+    case DEV_INPUT: {
+        /* Read input events (8 bytes each) from the keyboard/mouse. */
+        size_t max_ev = len / sizeof(struct input_event);
+        size_t done_ev = 0;
+        while (done_ev < max_ev) {
+            struct input_event ev;
+            if (!devfs_input_next(&ev)) {
+                if (f->flags & O_NONBLOCK) return -EAGAIN;
+                break;
+            }
+            memcpy(buf + done_ev * sizeof(ev), &ev, sizeof(ev));
+            done_ev++;
+        }
+        *out = done_ev * sizeof(struct input_event);
+        return 0;
+    }
     }
     return -22; /* -EINVAL */
 }
@@ -217,6 +329,7 @@ static int dev_write(struct file *f, const void *buf, size_t len, size_t *out) {
         return 0;
     }
     case DEV_KBD:
+    case DEV_INPUT:
         return -22;
     }
     return -22; /* -EINVAL */

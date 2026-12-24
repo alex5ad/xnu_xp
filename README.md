@@ -32,6 +32,7 @@ Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI s
 
 - Linux AppImage/.deb/.rpm: `pkg` extractor under `/opt/pkg` ramfs prefix; static-path verified (.deb, .tar.gz, .rpm); dynamic PT_INTERP loader verified; `/opt` ramfs mount; eventfd2/epoll/futex syscall stubs; fdtable sharing for CLONE_FILES threads; sched quantum (slice_start/g_need_resched). Broader syscall coverage (statx, signalfd, timerfd, ppoll, robust futexes, prctl, socket/networking, ioctl extensions) in progress. Writable persistent installs: ext2 is read-only; `/opt`/`/tmp` are ramfs (volatile); ext2/FAT writable package tree and 48-char name limit removal pending. Compression: xz/zstd payload detection added in extractor; most modern `.deb`/AUR packages use them. AUR/source packages: supported path is `.deb`/`.rpm`/`.tar` staged on disk; network-fetched PKGBUILDs not yet implemented. Graphics/input: fbdev present (`/dev/fb0`), keyboard present; DRM/ioctl stubs path planned. Safety: no core-OS overwrite; default prefix `/opt/pkg` (ramfs); persistent option `/fat/pkg`.
 - macOS/Darwin: see `docs/darwin-app-compat.md` (Mach-O/FAT detection in exec, Mach-O loader + per-process Darwin syscall personality planned; XNU reference only).
+- Kernel display subsystem (KMS/DRM + vblank): tracked separately in `docs/kernel-display-subsystem.md` (planned work item; not implemented).
 
 ## Layout
 

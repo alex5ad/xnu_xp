@@ -127,4 +127,7 @@
 /* wait4 options */
 #define WNOHANG 1
 
+/* Phase 0: input event syscall (extension, not Linux) */
+#define SYS_input_event 441
+
 void syscall_init(void);

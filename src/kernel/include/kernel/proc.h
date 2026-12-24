@@ -97,6 +97,7 @@ struct task {
     uint64_t fs_base;     /* IA32_FS_BASE; saved/restored on context switch */
     uint64_t irq_flags;
     uint64_t wake_tick;
+    uint64_t slice_start; /* tick when this task was scheduled in */
     int on_cpu;
 
     /* Process lifecycle (Linux pid/tid are the same in this subset). */
@@ -115,7 +116,8 @@ struct task {
     struct signal_state sig;
 
     /* M3 per-task file state (see kernel/fs.h). */
-    struct file *fdtab[MAX_FD];
+    struct file **fdtab;       /* MAX_FD slots; shared by CLONE_FILES threads */
+    uint32_t *fdtab_refs;      /* shared refcount; NULL => sole owner */
     char cwd[VFS_PATH_MAX];
 
     /* Thread/clone compat. */
@@ -134,6 +136,7 @@ void sched_add(struct task *t);
 void sched_start(void);
 void sched_yield(void);
 void sched_on_timer_tick(void); /* IRQ-safe: wake sleepers only */
+extern volatile int g_need_resched; /* set by timer tick; honoured at syscall return */
 void sched_tick(void);
 struct task *sched_current(void);
 void sched_sleep_ticks(uint64_t ticks);

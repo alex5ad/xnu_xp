@@ -160,6 +160,8 @@ static void switch_to(struct task *prev, struct task *next, uint64_t flags) {
     if (prev->state == TASK_RUNNING) prev->state = TASK_RUNNABLE;
     prev->irq_flags = flags;
     next->state = TASK_RUNNING;
+    next->slice_start = g_timer_ticks;
+    g_need_resched = 0;
     next->on_cpu = 0; /* M1/M2: scheduler is BSP-local */
     current_task = next;
     wrmsr_fs_base(next->fs_base); /* per-task TLS base (musl) */
@@ -238,7 +240,10 @@ static void exit_current(int code) {
 void sched_exit_current(void) { exit_current(0); }
 void sched_exit_current_with_code(int code) { exit_current(code); }
 
+volatile int g_need_resched = 0;
+
 void sched_on_timer_tick(void) {
+    g_need_resched = 1;
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     uint64_t now = g_timer_ticks;
     for (int i = 0; i < MAX_TASKS; i++) {

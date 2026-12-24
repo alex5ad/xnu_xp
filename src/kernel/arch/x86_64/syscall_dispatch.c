@@ -922,6 +922,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         return (uint64_t)-ENOMEM;
     }
     struct elf_image img;
+    memset(&img, 0, sizeof(img));
     int load_rc;
     if (vf_exec) {
         /* Mach-O scaffold detection */
@@ -948,10 +949,44 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         vmm_destroy_user_pml4(new_pml4);
         return (uint64_t)-EINVAL;
     }
+    /* Dynamic ELF: load the PT_INTERP interpreter into the same address
+     * space at ELF_INTERP_BIAS and start at its entry point. The main
+     * image, its brk_start and (for static binaries) the entry point are
+     * unchanged, so the static path behaves exactly as before. */
+    uint64_t dyn_entry = 0;
+    uint64_t dyn_base = 0;
+    int is_dynamic = 0;
     if (img.interp[0]) {
-        serial_write("[exec] PT_INTERP="); serial_write(img.interp); serial_write(" (dynamic loader not yet supported)\n");
-        vmm_destroy_user_pml4(new_pml4);
-        return (uint64_t)-8; /* ENOEXEC */
+        int err = 0;
+        struct file *vf_interp = vfs_open(t, -1, img.interp, O_RDONLY, 0, &err);
+        if (!vf_interp) {
+            serial_write("[exec] PT_INTERP open fail "); serial_write(img.interp);
+            serial_write(" err="); serial_write_dec64((uint64_t)(-err)); serial_write("\n");
+            vmm_destroy_user_pml4(new_pml4);
+            return err ? neg_errno(err) : (uint64_t)-ENOENT;
+        }
+        if (vf_interp->ino->kind != INODE_FILE ||
+            vf_interp->ino->size > 256ULL * 1024 * 1024) {
+            serial_write("[exec] PT_INTERP bad kind/size\n");
+            file_decref(vf_interp);
+            vmm_destroy_user_pml4(new_pml4);
+            return (uint64_t)-EINVAL;
+        }
+        struct elf_image iimg;
+        int irc = elf_load_interp_into(new_pml4, vf_interp,
+                                       (size_t)vf_interp->ino->size, &iimg);
+        file_decref(vf_interp);
+        if (irc != 0) {
+            serial_write("[exec] PT_INTERP load failed path="); serial_write(img.interp); serial_write("\n");
+            vmm_destroy_user_pml4(new_pml4);
+            return (uint64_t)-8; /* ENOEXEC */
+        }
+        dyn_entry = iimg.entry;
+        dyn_base = iimg.load_bias;
+        is_dynamic = 1;
+        serial_write("[exec] PT_INTERP="); serial_write(img.interp);
+        serial_write(" base="); serial_write_hex64(dyn_base);
+        serial_write(" entry="); serial_write_hex64(dyn_entry); serial_write("\n");
     }
 
     uint64_t old_cr3 = t->cr3;
@@ -984,16 +1019,60 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         argv_ptrs[i] = sp;
     }
     argv_ptrs[argc] = 0;
+    /* Strings referenced from auxv (AT_EXECFN / AT_RANDOM). */
+    uint64_t execfn_va = 0;
+    uint64_t random_va = 0;
+    if (is_dynamic) {
+        uint8_t rnd[16];
+        for (int i = 0; i < 16; i++) {
+            random_state = random_state * 6364136223846793005ULL + 1442695040888963407ULL;
+            rnd[i] = (uint8_t)(random_state >> 56);
+        }
+        sp -= sizeof(rnd);
+        vmm_copy_to_user(new_pml4, sp, rnd, sizeof(rnd));
+        random_va = sp;
+        size_t plen = strlen(path) + 1;
+        sp -= plen;
+        vmm_copy_to_user(new_pml4, sp, path, plen);
+        execfn_va = sp;
+    }
+    /* auxv pairs: static keeps the historical {AT_PAGESZ, AT_NULL};
+     * dynamic adds what ld.so needs (AT_PHDR/PHENT/PHNUM/BASE/ENTRY/...). */
+    uint64_t auxv_pairs[20][2];
+    int naux = 0;
+    if (is_dynamic) {
+        auxv_pairs[naux][0] = 3;  auxv_pairs[naux][1] = img.phdr_vaddr; naux++; /* AT_PHDR */
+        auxv_pairs[naux][0] = 4;  auxv_pairs[naux][1] = 56; naux++;             /* AT_PHENT (ELF64 phdr) */
+        auxv_pairs[naux][0] = 5;  auxv_pairs[naux][1] = img.phnum; naux++;      /* AT_PHNUM */
+        auxv_pairs[naux][0] = 6;  auxv_pairs[naux][1] = PAGE_SIZE; naux++;      /* AT_PAGESZ */
+        auxv_pairs[naux][0] = 7;  auxv_pairs[naux][1] = dyn_base; naux++;       /* AT_BASE */
+        auxv_pairs[naux][0] = 9;  auxv_pairs[naux][1] = img.entry; naux++;      /* AT_ENTRY */
+        if (execfn_va) { auxv_pairs[naux][0] = 31; auxv_pairs[naux][1] = execfn_va; naux++; } /* AT_EXECFN */
+        if (random_va) { auxv_pairs[naux][0] = 25; auxv_pairs[naux][1] = random_va; naux++; } /* AT_RANDOM */
+        auxv_pairs[naux][0] = 11; auxv_pairs[naux][1] = 0; naux++; /* AT_UID */
+        auxv_pairs[naux][0] = 12; auxv_pairs[naux][1] = 0; naux++; /* AT_EUID */
+        auxv_pairs[naux][0] = 13; auxv_pairs[naux][1] = 0; naux++; /* AT_GID */
+        auxv_pairs[naux][0] = 14; auxv_pairs[naux][1] = 0; naux++; /* AT_EGID */
+        auxv_pairs[naux][0] = 16; auxv_pairs[naux][1] = 0; naux++; /* AT_HWCAP (conservative) */
+        auxv_pairs[naux][0] = 17; auxv_pairs[naux][1] = 100; naux++; /* AT_CLKTCK */
+        auxv_pairs[naux][0] = 26; auxv_pairs[naux][1] = 0; naux++; /* AT_SECURE */
+    } else {
+        auxv_pairs[naux][0] = 6; auxv_pairs[naux][1] = PAGE_SIZE; naux++; /* AT_PAGESZ */
+    }
     sp &= ~15ULL;
-    /* Ensure final rsp will be 16-byte aligned: argc + argv pointers + NULL
-     * + envp pointers + NULL + auxv(2) = 5 + argc + envc entries. */
+    /* Final rsp 16-byte aligned: argc + argv + NULL + envp + NULL + auxv. */
     {
-        uint64_t entries = 5ULL + (uint64_t)argc + (uint64_t)envc;
+        uint64_t entries = 3ULL + (uint64_t)argc + (uint64_t)envc +
+                           2ULL * (uint64_t)naux + 2ULL; /* + AT_NULL pair */
         if ((sp - entries * 8) & 0xFULL) sp -= 8;
     }
-    /* auxv terminator (AT_NULL) */
+    /* auxv (pushed in reverse; AT_NULL terminator first) */
     sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
     sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
+    for (int i = naux - 1; i >= 0; i--) {
+        sp -= 8; vmm_copy_to_user(new_pml4, sp, &auxv_pairs[i][1], 8);
+        sp -= 8; vmm_copy_to_user(new_pml4, sp, &auxv_pairs[i][0], 8);
+    }
     /* envp NULL */
     sp -= 8; { uint64_t z = 0; vmm_copy_to_user(new_pml4, sp, &z, 8); }
     for (int i = envc - 1; i >= 0; i--) { sp -= 8; vmm_copy_to_user(new_pml4, sp, &envp_ptrs[i], 8); }
@@ -1007,7 +1086,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     f->rax = 0;
     f->rbx = f->rdx = f->rsi = f->rdi = f->rbp = 0;
     f->r8 = f->r9 = f->r10 = f->r12 = f->r13 = f->r14 = f->r15 = 0;
-    f->rip = img.entry;
+    f->rip = is_dynamic ? dyn_entry : img.entry;
     f->user_rsp = sp;
     f->rflags = 0x202;
 
@@ -1019,7 +1098,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     }
 
     serial_write("[proc] execve "); serial_write(path);
-    serial_write(" entry="); serial_write_hex64(img.entry); serial_write("\n");
+    serial_write(" entry="); serial_write_hex64(f->rip); serial_write("\n");
     return 0;
 }
 
@@ -1064,11 +1143,14 @@ static spinlock_t futex_lock = SPINLOCK_INIT;
 
 static uint64_t sys_futex(struct task *t, struct user_context *f) {
     uint64_t addr = f->rdi;
-    int op = (int)(f->rsi & 3);
+    /* Linux futex ops are a command in the low 7 bits (FUTEX_CMD_MASK);
+     * FUTEX_PRIVATE_FLAG (128) and clocks are separate bits. WAIT_BITSET
+     * (9) and WAKE_OP (5) behave like WAIT/WAKE for our purposes. */
+    int op = (int)(f->rsi & 0x7F);
     uint32_t expected = (uint32_t)f->rdx;
     if (!vmm_user_range_valid(t->cr3, addr, 4, 0)) return (uint64_t)-EFAULT;
 
-    if (op == FUTEX_WAIT) {
+    if (op == FUTEX_WAIT || op == 9 /* FUTEX_WAIT_BITSET */) {
         uint32_t value = 0;
         vmm_copy_from_user(task_pml4(t), addr, &value, sizeof(value));
         if (value != expected) return (uint64_t)-EAGAIN;
@@ -1080,6 +1162,16 @@ static uint64_t sys_futex(struct task *t, struct user_context *f) {
             futex_waiters[slot].addr = addr;
             futex_waiters[slot].task = t;
             futex_waiters[slot].used = 1;
+            /* Re-check under the lock (closes the lost-wakeup race: a
+             * waker that changed the word and called FUTEX_WAKE before we
+             * enqueued would otherwise be missed and we'd block forever). */
+            uint32_t v2 = 0;
+            vmm_copy_from_user(task_pml4(t), addr, &v2, sizeof(v2));
+            if (v2 != expected) {
+                futex_waiters[slot].used = 0;
+                spin_unlock_irqrestore(&futex_lock, flags);
+                return (uint64_t)-EAGAIN;
+            }
         }
         spin_unlock_irqrestore(&futex_lock, flags);
         if (slot < 0) return (uint64_t)-EAGAIN;
@@ -1087,7 +1179,7 @@ static uint64_t sys_futex(struct task *t, struct user_context *f) {
         futex_waiters[slot].used = 0;
         return 0;
     }
-    if (op == FUTEX_WAKE) {
+    if (op == FUTEX_WAKE || op == 5 /* FUTEX_WAKE_OP */) {
         int woken = 0;
         uint64_t flags = spin_lock_irqsave(&futex_lock);
         for (int i = 0; i < MAX_FUTEX_WAITERS && woken < (int)f->r10; i++) {
@@ -1199,7 +1291,23 @@ static uint64_t sys_uname(struct task *t, struct user_context *f) {
 }
 
 
+static uint64_t syscall_dispatch_inner(struct user_context *f);
 uint64_t syscall_dispatch(struct user_context *f) {
+    uint64_t r = syscall_dispatch_inner(f);
+    /* Preempt at syscall boundaries: the timer tick cannot switch from
+     * IRQ context, so it sets g_need_resched; honour it here so a
+     * spinning userspace thread cannot starve runnable threads forever. */
+    {
+        struct task *cur = sched_current();
+        if (cur && g_need_resched && g_timer_ticks > cur->slice_start) {
+            g_need_resched = 0;
+            sched_yield();
+        }
+    }
+    return r;
+}
+
+static uint64_t syscall_dispatch_inner(struct user_context *f) {
     struct task *t = sched_current();
     if (!t) return (uint64_t)-ENOSYS;
     switch (f->rax) {

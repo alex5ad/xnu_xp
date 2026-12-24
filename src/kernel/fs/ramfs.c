@@ -411,14 +411,20 @@ static const struct mount_ops ram_mount_ops = {
     .symlink = ram_symlink,
 };
 
-void ramfs_mount_register(void) {
-    /* Root node first (parentless), then its inode. */
+static void ramfs_mount_at(const char *mp, uint64_t ino_seed) {
     struct ram_node *root = (struct ram_node *)kzalloc(sizeof(*root));
     if (!root) return;
     root->name[0] = 0;
     struct inode *rino = inode_new(INODE_DIR, 0755, 0, 0, &ram_dir_ops, root,
-                                   NULL, 4000);
+                                   NULL, ino_seed);
     if (!rino) { kfree(root); return; }
     root->ino = rino;
-    vfs_register_mount("/tmp", &ram_mount_ops, rino, root, 1);
+    vfs_register_mount(mp, &ram_mount_ops, rino, root, 1);
+}
+
+void ramfs_mount_register(void) {
+    ramfs_mount_at("/tmp", 4000);
+    /* Writable package prefix: installs go to /opt/pkg... so Linux package
+     * extraction can never overwrite core OS files (/init, /bin, /lib). */
+    ramfs_mount_at("/opt", 8000);
 }

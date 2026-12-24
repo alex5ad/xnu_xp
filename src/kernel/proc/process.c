@@ -170,7 +170,20 @@ int task_clone_thread(struct user_context *f, uint64_t flags, uint64_t child_sta
     }
 
     child->parent = parent;
-    fdtab_copy(child, parent);
+    /* Thread clones share the fd table (CLONE_FILES): fds opened by the
+     * parent after this clone must be visible to the child. */
+    if (fdtab_share(child, parent) != 0) {
+        /* roll back the mm ref taken above */
+        if (child->mm_refs) {
+            uint32_t prev = __atomic_sub_fetch(child->mm_refs, 1, __ATOMIC_SEQ_CST);
+            if (prev == 0) { kfree(child->mm_refs); parent->mm_refs = NULL; }
+            child->mm_refs = NULL;
+        }
+        kfree(child->kernel_stack_base);
+        memset(child, 0, sizeof(*child));
+        child->state = TASK_UNUSED;
+        return -12;
+    }
     child->cr3 = parent->cr3; /* shared address space */
     child->user_rip = f->rip;
     child->user_rsp = child_stack ? child_stack : f->user_rsp;
@@ -228,12 +241,17 @@ void task_reap(struct task *t) {
     task_free_vmas(t);
     uint64_t pml4_phys = t->cr3;
     uint32_t *mm_refs = t->mm_refs;
+    uint32_t *fdtab_refs = t->fdtab_refs;
     void *stack = t->kernel_stack_base;
     uint64_t id = t->id;
     memset(t, 0, sizeof(*t));
     t->state = TASK_UNUSED;
     t->id = 0;
 
+    if (fdtab_refs) {
+        uint32_t prev = __atomic_sub_fetch(fdtab_refs, 1, __ATOMIC_SEQ_CST);
+        if (prev == 0) kfree(fdtab_refs);
+    }
     int destroy_mm = 1;
     if (mm_refs) {
         uint32_t prev = __atomic_sub_fetch(mm_refs, 1, __ATOMIC_SEQ_CST);

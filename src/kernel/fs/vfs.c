@@ -262,12 +262,12 @@ void file_decref(struct file *f) {
 }
 
 struct file *fd_get(struct task *t, int fd) {
-    if (!t || fd < 0 || fd >= MAX_FD) return NULL;
+    if (!t || !t->fdtab || fd < 0 || fd >= MAX_FD) return NULL;
     return t->fdtab[fd];
 }
 
 int fd_alloc(struct task *t, struct file *f) {
-    if (!t || !f) return -EBADF;
+    if (!t || !t->fdtab || !f) return -EBADF;
     for (int i = 0; i < MAX_FD; i++) {
         if (!t->fdtab[i]) {
             t->fdtab[i] = f;
@@ -278,7 +278,7 @@ int fd_alloc(struct task *t, struct file *f) {
 }
 
 int fd_close(struct task *t, int fd) {
-    if (!t || fd < 0 || fd >= MAX_FD || !t->fdtab[fd]) return -EBADF;
+    if (!t || !t->fdtab || fd < 0 || fd >= MAX_FD || !t->fdtab[fd]) return -EBADF;
     struct file *f = t->fdtab[fd];
     t->fdtab[fd] = NULL;
     file_decref(f);
@@ -300,7 +300,7 @@ int fd_dup(struct task *t, int oldfd, int minfd) {
 
 int fd_dup2(struct task *t, int oldfd, int newfd) {
     struct file *f = fd_get(t, oldfd);
-    if (!f) return -EBADF;
+    if (!f || !t->fdtab) return -EBADF;
     if (newfd < 0 || newfd >= MAX_FD) return -EBADF;
     if (oldfd == newfd) return newfd;
     if (t->fdtab[newfd]) fd_close(t, newfd);
@@ -310,6 +310,15 @@ int fd_dup2(struct task *t, int oldfd, int newfd) {
 
 void fdtab_copy(struct task *dst, struct task *src) {
     if (!dst || !src) return;
+    dst->fdtab = (struct file **)kzalloc(sizeof(struct file *) * MAX_FD);
+    dst->fdtab_refs = NULL;
+    if (!dst->fdtab || !src->fdtab) {
+        size_t n = strlen(src->cwd);
+        if (n >= sizeof(dst->cwd)) n = sizeof(dst->cwd) - 1;
+        memcpy(dst->cwd, src->cwd, n);
+        dst->cwd[n] = 0;
+        return;
+    }
     for (int i = 0; i < MAX_FD; i++)
         dst->fdtab[i] = src->fdtab[i] ? file_incref(src->fdtab[i]) : NULL;
     size_t n = strlen(src->cwd);
@@ -318,8 +327,35 @@ void fdtab_copy(struct task *dst, struct task *src) {
     dst->cwd[n] = 0;
 }
 
+/* CLONE_FILES: threads share one fd table (fds opened by any thread are
+ * visible to all). Lifetime is refcounted like the shared mm: the table
+ * is closed and freed by the last sharer to exit. */
+int fdtab_share(struct task *dst, struct task *src) {
+    if (!dst || !src || !src->fdtab) return -22;
+    if (src->fdtab_refs) {
+        __atomic_add_fetch(src->fdtab_refs, 1, __ATOMIC_SEQ_CST);
+        dst->fdtab_refs = src->fdtab_refs;
+    } else {
+        uint32_t *refs = (uint32_t *)kmalloc(sizeof(uint32_t));
+        if (!refs) return -12;
+        *refs = 2;
+        src->fdtab_refs = refs;
+        dst->fdtab_refs = refs;
+    }
+    dst->fdtab = src->fdtab;
+    size_t n = strlen(src->cwd);
+    if (n >= sizeof(dst->cwd)) n = sizeof(dst->cwd) - 1;
+    memcpy(dst->cwd, src->cwd, n);
+    dst->cwd[n] = 0;
+    return 0;
+}
+
 void fdtab_close_all(struct task *t) {
-    if (!t) return;
+    if (!t || !t->fdtab) return;
+    /* Shared table: only the last remaining sharer closes it. (Reaping
+     * drops the refcount; see task_reap.) */
+    if (t->fdtab_refs && __atomic_load_n(t->fdtab_refs, __ATOMIC_SEQ_CST) > 1)
+        return;
     for (int i = 0; i < MAX_FD; i++) {
         if (t->fdtab[i]) {
             struct file *f = t->fdtab[i];
@@ -327,6 +363,8 @@ void fdtab_close_all(struct task *t) {
             file_decref(f);
         }
     }
+    kfree(t->fdtab);
+    t->fdtab = NULL;
 }
 
 const char *task_cwd(struct task *t) {
@@ -357,7 +395,9 @@ static struct file *console_file(int flags) {
 
 void vfs_task_init(struct task *t) {
     if (!t) return;
-    for (int i = 0; i < MAX_FD; i++) t->fdtab[i] = NULL;
+    t->fdtab = (struct file **)kzalloc(sizeof(struct file *) * MAX_FD);
+    t->fdtab_refs = NULL;
+    if (!t->fdtab) return;
     t->cwd[0] = '/';
     t->cwd[1] = 0;
     t->fdtab[0] = console_file(O_RDONLY);

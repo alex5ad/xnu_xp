@@ -162,6 +162,7 @@ int fd_close(struct task *t, int fd);
 int fd_dup(struct task *t, int oldfd, int minfd);   /* F_DUPFD semantics */
 int fd_dup2(struct task *t, int oldfd, int newfd);
 void fdtab_copy(struct task *dst, struct task *src); /* fork */
+int fdtab_share(struct task *dst, struct task *src); /* CLONE_FILES: share table */
 void fdtab_close_all(struct task *t);                /* exit */
 const char *task_cwd(struct task *t);
 int task_set_cwd(struct task *t, const char *abspath);

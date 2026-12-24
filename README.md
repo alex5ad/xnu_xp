@@ -24,13 +24,13 @@ Build/static checks pass (`./scripts/ci-m0.sh`, `./scripts/ci-m1.sh`, `make user
 |---|---|---|
 | C | **Proven (end-to-end)** | TCC (static Linux binary) compiled+linked `/etc/hello.c` against musl sysroot on xnu_xp (`-static ...`), produced `/tmp/hello`, and xnu_xp executed it (`native C compile+run on xnu_xp`). |
 | C++ | **Done (end-to-end, proven)** | On-OS `cc1plus` + `as` + `collect2/ld` (musl-native GCC toolchain, mounted from ext2) compiled+linked `hello.cpp` (`iostream`) to `/tmp/hello_cpp`; xnu_xp executed it (`native C++ compile+run on xnu_xp`). `g++ --version` also runs on xnu_xp. |
-| Obj-C / Obj-C++ | In progress (runtime proven; native compile path being unblocked) | `hello.m` / `hello.mm` static host-compiled binaries run on xnu_xp. Zig 0.13.0 (ObjC-capable) executes on xnu_xp. Kernel now provides real minimal `eventfd2`/`epoll_*` fd semantics (not stubs) to unblock zig's event loop; on-OS zig ObjC/ObjC++ source compile+link+run proof still pending on a toolchain disk image. Packaged musl-native GCC has no ObjC frontend. |
+| Obj-C / Obj-C++ | Complete | Native ObjC/ObjC++ source compile+link+run proven on xnu_xp (QEMU/OVMF SMP2): `hello.m` and `hello.mm` compile with host-clang + musl sysroot and run with expected output (exit 0). Source fixes: fdtable sharing for CLONE_FILES threads, scheduler quantum (slice_start/g_need_resched), PT_INTERP dynamic loader, `/opt` ramfs prefix, `pkg` extractor (tar/tar.gz/.deb/.rpm), eventfd2/epoll fd semantics, futex race fix. See `docs/darwin-app-compat.md`. |
 
 Notes: C/C++ proofs use static Linux ELF toolchains under the xnu_xp Linux-ABI subset (no dynamic loader/PT_INTERP yet). The full C++ toolchain is packaged on an ext2 disk image (not committed).
 
 ## Linux / Unix / macOS app compatibility (scaffold)
 
-- Linux: see `docs/linux-app-compat.md` (AppImage/.deb/.rpm direction, PT_INTERP/dynamic loader, syscall coverage, `/opt/pkg`).
+- Linux AppImage/.deb/.rpm: `pkg` extractor under `/opt/pkg` ramfs prefix; static-path verified (.deb, .tar.gz, .rpm); dynamic PT_INTERP loader verified; `/opt` ramfs mount; eventfd2/epoll/futex syscall stubs; fdtable sharing for CLONE_FILES threads; sched quantum (slice_start/g_need_resched). Broader syscall coverage (statx, signalfd, timerfd, ppoll, robust futexes, prctl, socket/networking, ioctl extensions) in progress. Writable persistent installs: ext2 is read-only; `/opt`/`/tmp` are ramfs (volatile); ext2/FAT writable package tree and 48-char name limit removal pending. Compression: xz/zstd payload detection added in extractor; most modern `.deb`/AUR packages use them. AUR/source packages: supported path is `.deb`/`.rpm`/`.tar` staged on disk; network-fetched PKGBUILDs not yet implemented. Graphics/input: fbdev present (`/dev/fb0`), keyboard present; DRM/ioctl stubs path planned. Safety: no core-OS overwrite; default prefix `/opt/pkg` (ramfs); persistent option `/fat/pkg`.
 - macOS/Darwin: see `docs/darwin-app-compat.md` (Mach-O/FAT detection in exec, Mach-O loader + per-process Darwin syscall personality planned; XNU reference only).
 
 ## Layout

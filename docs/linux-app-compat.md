@@ -1,49 +1,74 @@
-# Linux App Compatibility (Scaffold)
+# Linux App Compatibility
 
 Goal: run common Linux x86_64 userspace apps/packages on xnu_xp without breaking the OS.
 ABI target remains Linux x86_64 SysV for the implemented subset.
 
-## Current foundation
+## Current foundation (implemented + runtime-verified in QEMU/OVMF)
 
 - Static Linux ELF64 binaries run (musl-static, TCC, GCC toolchain components, zig).
-- Syscall dispatch uses Linux x86_64 numbers/ABI subset.
-- VFS: initramfs/devfs/procfs/ramfs/ext2(ro)/fat32(rw).
-- PT_INTERP is detected and reported (dynamic loader not implemented yet).
+- **Dynamic ELF via PT_INTERP**: the kernel loads the interpreter
+  (`/lib/ld-musl-x86_64.so.1` is packaged into the initramfs when built with
+  `MUSL_CC`) into the same address space at a fixed bias, starts at the
+  ld.so entry point, and passes a full auxv (AT_PHDR, AT_PHENT, AT_PHNUM,
+  AT_PAGESZ, AT_BASE, AT_ENTRY, AT_EXECFN, AT_RANDOM, AT_UID/EUID/GID/EGID,
+  AT_HWCAP=0, AT_CLKTCK, AT_SECURE). Verified: a dynamically linked musl
+  `dyn_hello` (PIE) runs on xnu_xp. The static-exec path is unchanged.
+- Syscall dispatch uses Linux x86_64 numbers/ABI subset, including real
+  `eventfd2`/`epoll_*`, `flock` (no-op), futex wait/wake (incl. WAIT_BITSET).
+- VFS: initramfs/devfs/procfs/ramfs (at `/tmp` and `/opt`)/ext2(ro)/fat32(rw).
 
-## Package/app formats
+## Package tool: `pkg-extract` (`/bin/pkg`)
 
-### AppImage
-- Format: ELF runtime + embedded SquashFS (usually).
-- Scaffold path:
-  1. Support running the AppImage ELF itself (needs PT_INTERP/dynamic loader and many syscalls).
-  2. Implement `--appimage-extract` path (no FUSE first): extract SquashFS to ramfs/tmp.
-  3. Add read-only SquashFS mount (later) or FUSE-like VFS adapter.
-  4. Run extracted `AppRun`.
+```
+pkg <archive> [prefix]        # default prefix: /opt/pkg
+```
 
-### .deb
-- Format: `ar` archive containing `debian-binary`, `control.tar.*`, `data.tar.*`.
-- Scaffold path:
-  1. Userland `ar`/`tar` extractors (or a small `pkg-deb-extract` tool).
-  2. Extract `data.tar.*` into a prefix (`/opt/pkg/<name>` or `/`).
-  3. Ensure dynamic loader + libc deps present.
+Formats detected by magic (not extension):
 
-### .rpm
-- Format: RPM header + cpio payload.
-- Scaffold path:
-  1. Userland `rpm2cpio`/`cpio` extractor (`pkg-rpm-extract`).
-  2. Extract payload into prefix.
-  3. Ensure dynamic loader + libc deps present.
+| Format | Support |
+|---|---|
+| `.tar`, `.tar.gz` | extracted (incl. GNU longname, ustar prefix) |
+| `.deb` | `ar` container; `data.tar` / `data.tar.gz` payload extracted |
+| `.rpm` | lead+headers skipped; plain/gzip `cpio` (newc) payload extracted |
+| AppImage | detected and reported (SquashFS reader not yet implemented) |
+| `.xz` / `.zst` payloads | reported as unsupported (decoder not yet implemented) |
 
-## Required kernel milestones (in order)
+### Safety model (no core-OS destruction)
 
-1. **Dynamic ELF loader**: load PT_INTERP (`ld-linux`/`ld-musl`), set up auxv (AT_PHDR/PHENT/PHNUM/ENTRY/BASE/PAGESZ/EXECFN/RANDOM), relocate interpreter.
-2. **Syscall coverage**: futex-complete, clone threads (CLONE_VM), epoll, eventfd, signalfd, timerfd, poll/ppoll, robust futex, prctl, getrandom, statx, fcntl flags, socket/net (later).
-3. **Filesystem/package support**: ext2 larger reads (done), writable ext4/FAT improvements, tmpfs size limits, optional SquashFS read-only.
-4. **Userland packaging tools**: tar/ar/cpio minimal extractors; package install prefix layout.
-5. **Graphics/input for GUI apps**: fbdev present (`/dev/fb0`), keyboard present; add DRM/ioctl stubs or SDL fbdev backend path.
+- Extraction is confined to an explicit prefix. Only prefixes under
+  `/opt/`, `/tmp/` or `/fat/` are accepted; anything else is refused.
+- Entry paths are sanitized: leading `/` stripped, any `..` component
+  rejected (archive traversal cannot escape the prefix).
+- Core files (`/init`, `/bin/*`, `/lib/*`, `/etc/*`) are never written by
+  package extraction. `/opt` is a dedicated writable ramfs for packages.
+- Verified on xnu_xp: a `.deb`, a `.tar.gz` (with a `../evil.txt` entry
+  that is skipped) and an `.rpm` extract under `/opt/pkg/...`, and the
+  extracted static binaries run.
+
+## Remaining milestones (in order)
+
+1. **Broader syscall coverage** for real-world apps: `statx`, signalfd,
+   timerfd, `ppoll`, robust futexes, `prctl`, socket/networking (no
+   network stack exists yet), `ioctl` extensions.
+2. **Writable persistent installs**: ext2 is read-only and `/opt`/`/tmp`
+   are ramfs (volatile). A writable ext2/FAT package tree and removal of
+   the 48-char ramfs name limit would make installs persistent.
+3. **Compression**: xz/zstd payload decoders (most modern `.deb`/AUR
+   packages use them; AUR packages are `.pkg.tar.zst`).
+4. **AppImage**: SquashFS reader (read-only VFS adapter) + `--appimage-extract`.
+5. **AUR / source packages**: AUR packages are PKGBUILD recipes + upstream
+   sources. Building them on-OS needs (a) a network stack to fetch sources
+   or pre-staged sources on the ext2 image, and (b) a `makepkg`-equivalent
+   that drives the native compilers (C/C++/Obj-C proven on-OS) into the
+   `/opt/pkg` prefix. The compiler/prefix groundwork exists; the fetcher
+   and recipe runner do not. Until then, treat `.deb`/`.rpm`/`tar` source
+   releases staged on disk as the supported path.
+6. **Graphics/input for GUI apps**: fbdev present (`/dev/fb0`), keyboard
+   present; add DRM/ioctl stubs or SDL fbdev backend path.
 
 ## Non-goals / safety
 
-- No in-place replacement of core OS files by packages.
-- Default install prefix: `/opt/pkg` or `/usr/local` (never overwrite `/bin`/`/init`).
-- Dynamic loader and package extraction must not break static initramfs boot path.
+- No in-place replacement of core OS files by packages, ever.
+- Default install prefix: `/opt/pkg` (ramfs). Persistent option: `/fat/pkg`.
+- Dynamic loading and package extraction must not break the static
+  initramfs boot path (boot-smoke verified after each change).

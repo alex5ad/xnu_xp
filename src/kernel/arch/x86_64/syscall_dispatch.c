@@ -1473,6 +1473,8 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
             __asm__ volatile("pause");
         return 0;
     }
+    case SYS_fb_vblank_count:
+        return g_timer_ticks; /* observable vblank/frame count */
     case SYS_openat:
         return t->cr3 ? sys_open_common(t, (int)(int32_t)f->rdi, f->rsi,
                                         f->rdx, f->r10)

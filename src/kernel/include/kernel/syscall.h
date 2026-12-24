@@ -132,5 +132,6 @@
 
 /* Phase 2: vblank wait (extension). n = number of timer ticks to wait. */
 #define SYS_fb_vblank_wait 442
+#define SYS_fb_vblank_count 443
 
 void syscall_init(void);

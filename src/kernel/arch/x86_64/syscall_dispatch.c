@@ -5,6 +5,7 @@
 #include <kernel/vmm.h>
 #include <kernel/serial.h>
 #include <kernel/elf.h>
+#include <kernel/macho.h>
 #include <kernel/initramfs.h>
 #include <kernel/spinlock.h>
 #include <kernel/fs.h>
@@ -953,24 +954,68 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
     memset(&img, 0, sizeof(img));
     int load_rc;
     if (vf_exec) {
-        /* Mach-O scaffold detection */
+        /* Mach-O/FAT detection: try the Mach-O loader for Mach-O magic. */
         uint8_t magic4[4] = {0}; size_t gotm = 0; vf_exec->pos = 0;
+        int is_macho = 0;
         if (vfs_read(vf_exec, magic4, 4, &gotm) == 0 && gotm >= 4) {
             uint32_t m = (uint32_t)magic4[0] | ((uint32_t)magic4[1]<<8) | ((uint32_t)magic4[2]<<16) | ((uint32_t)magic4[3]<<24);
             uint32_t m2 = (uint32_t)magic4[3] | ((uint32_t)magic4[2]<<8) | ((uint32_t)magic4[1]<<16) | ((uint32_t)magic4[0]<<24);
             if (m == 0xFEEDFACFU || m == 0xFEEDFACEU || m == 0xCAFEBABEU || m == 0xBEBAFECAU ||
                 m2 == 0xFEEDFACFU || m2 == 0xFEEDFACEU || m2 == 0xCAFEBABEU) {
-                serial_write("[exec] Mach-O/FAT detected (not yet supported): "); serial_write(path); serial_write("\n");
-                file_decref(vf_exec); vmm_destroy_user_pml4(new_pml4);
-                return (uint64_t)-8; /* ENOEXEC */
+                is_macho = 1;
             }
         }
-        vf_exec->pos = 0;
-        serial_write("[exec] loading vfs elf size="); serial_write_dec64(size); serial_write("\n");
-        load_rc = elf_load_user_from_vfs(new_pml4, vf_exec, size, &img);
-        file_decref(vf_exec);
+        if (is_macho) {
+            struct macho_image mimg;
+            memset(&mimg, 0, sizeof(mimg));
+            if (macho_load_user_from_vfs(new_pml4, vf_exec, size, &mimg) != 0) {
+                serial_write("[exec] macho load failed path="); serial_write(path); serial_write("\n");
+                file_decref(vf_exec);
+                vmm_destroy_user_pml4(new_pml4);
+                return (uint64_t)-8; /* ENOEXEC */
+            }
+            /* Adopt the Mach-O image into img (the post-load code only
+             * uses entry, user_stack_top, brk_start and interp). */
+            img.entry = mimg.entry;
+            img.user_stack_top = mimg.user_stack_top;
+            img.brk_start = mimg.brk_start;
+            img.phdr_vaddr = 0;
+            img.phnum = 0;
+            memset(img.interp, 0, sizeof(img.interp));
+            file_decref(vf_exec);
+            load_rc = 0;
+        } else {
+            vf_exec->pos = 0;
+            serial_write("[exec] loading vfs elf size="); serial_write_dec64(size); serial_write("\n");
+            load_rc = elf_load_user_from_vfs(new_pml4, vf_exec, size, &img);
+            file_decref(vf_exec);
+        }
     } else {
-        load_rc = elf_load_user_into(new_pml4, image, size, &img);
+        /* initramfs path: Mach-O detection on the in-memory image. */
+        {
+            const uint8_t *p4 = (const uint8_t *)image;
+            uint32_t m = (p4 && size >= 4)
+                ? ((uint32_t)p4[0] | ((uint32_t)p4[1]<<8) | ((uint32_t)p4[2]<<16) | ((uint32_t)p4[3]<<24))
+                : 0;
+            if (m == 0xFEEDFACFU || m == 0xFEEDFACEU || m == 0xCAFEBABEU || m == 0xBEBAFECAU) {
+                struct macho_image mimg;
+                memset(&mimg, 0, sizeof(mimg));
+                if (macho_load_user_into(new_pml4, image, size, &mimg) != 0) {
+                    serial_write("[exec] macho load failed path="); serial_write(path); serial_write("\n");
+                    vmm_destroy_user_pml4(new_pml4);
+                    return (uint64_t)-8; /* ENOEXEC */
+                }
+                img.entry = mimg.entry;
+                img.user_stack_top = mimg.user_stack_top;
+                img.brk_start = mimg.brk_start;
+                img.phdr_vaddr = 0;
+                img.phnum = 0;
+                memset(img.interp, 0, sizeof(img.interp));
+                load_rc = 0;
+            } else {
+                load_rc = elf_load_user_into(new_pml4, image, size, &img);
+            }
+        }
     }
     if (load_rc != 0) {
         serial_write("[exec] elf load failed rc="); serial_write_dec64((uint64_t)(int64_t)load_rc); serial_write(" path="); serial_write(path); serial_write("\n");

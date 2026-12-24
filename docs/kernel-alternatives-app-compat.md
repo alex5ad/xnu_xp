@@ -92,6 +92,9 @@ compatibility-layer projects offer the most viable foundation?
    - set up the initial stack (argc/argv/envp) from `LC_MAIN.stacksize`,
    - start at the entry from `LC_MAIN.entryoff` (or `LC_UNIXTHREAD`
      for static executables).
+   *Step taken*: static x86_64 executables only (Mach-O 64, `LC_SEGMENT_64`
+   + `LC_MAIN`); implemented in `src/kernel/exec/macho.c` and wired into
+   the exec path (vfs and initramfs).
 2. **Darwin syscall table** (per-process personality for processes
    started from Mach-O files):
    - implement the BSD-class syscall numbers (`0x2000000 + n`) by

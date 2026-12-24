@@ -13,6 +13,10 @@ without breaking the Linux-ABI core.
 
 1. **Binary format**: detect Mach-O/FAT magic (done: clear ENOEXEC log).
 2. **Mach-O loader**: parse Mach-O 64 LE, load segments, map stack, entry.
+   *Step taken*: static x86_64 executables only (Mach-O 64, `LC_SEGMENT_64`
+   + `LC_MAIN`); implemented in `src/kernel/exec/macho.c` and wired into
+   the exec path (vfs and initramfs). Dynamic linking (dyld) and fat/universal
+   files are still open.
 3. **Syscall personality**: Darwin x86_64 syscall table (class/number encoding)
    selected per process image type.
 4. **dyld/userland**: run static/simple Mach-O first; then dyld/shared cache deps.

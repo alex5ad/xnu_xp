@@ -41,6 +41,7 @@ KERNEL_SRCS := \
 	src/kernel/arch/x86_64/usermode.S \
 	src/kernel/arch/x86_64/ap_trampoline.S \
 	src/kernel/exec/elf.c \
+    src/kernel/exec/macho.c \
 	src/kernel/exec/initramfs.c \
 	src/kernel/fs/vfs.c \
 	src/kernel/fs/initramfs_fs.c \

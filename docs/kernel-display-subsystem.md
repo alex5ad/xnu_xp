@@ -1,8 +1,7 @@
 # Kernel: Display Subsystem (KMS/DRM + VBlank) — Work Item
 
-Status: **tracked, not implemented**. Real KMS/DRM is not achievable in
-this environment (no KMS device / display hardware). This is a separate
-work item from the Mac OS X / helloSystem-lookalike desktop path.
+Status: **substitute path implemented; real KMS/DRM not achievable in
+this environment (no KMS device / display hardware)**.
 
 ## Priority list (display-server prerequisites, top to bottom)
 
@@ -11,7 +10,8 @@ work item from the Mac OS X / helloSystem-lookalike desktop path.
    "Alternatives considered"): synthetic vblank via
    `SYS_fb_vblank_wait` (syscall 442) and `SYS_fb_vblank_count`
    (syscall 443), with the framebuffer mode path (`FB_SET_MODE` /
-   `FB_GET_INFO` ioctls on `/dev/fb0`).
+   `FB_GET_INFO` ioctls on `/dev/fb0`) and the page-flip substitute
+   (`FB_FLIP` ioctl 0x4602 on `/dev/fb0`).
 2. **Shared memory** for X11/Wayland clients (`shmget`/`shm_open`, `/dev/shm`).
 3. **Fonts / text rendering** (general glyph/rendering path for a compositor UI).
 4. **A display server** that supports both Wayland and X11 (Weston + Xwayland).
@@ -31,6 +31,9 @@ desktop on `/dev/fb0`) is unaffected and remains the main goal.
     return the current tick/vblank count).
   - input: `/dev/input0` (keyboard + PS/2 mouse events) and the
     `SYS_input_event` (441) syscall.
+  - page flip: `ioctl(0x4602)` (FB_FLIP) on `/dev/fb0` — flat copy of
+    a user buffer (`src`, `len`) into the framebuffer at offset 0;
+    `tear=1` waits for the next vblank before the copy.
   This is the path the custom desktop (Mac OS X / helloSystem-lookalike)
   uses; no KMS/DRM is involved.
 - **Alternative B: Weston + Xwayland.** Requires real KMS/DRM (mode set,
@@ -52,6 +55,7 @@ Provide the kernel-level display infrastructure that a display server
 - Framebuffer device `/dev/fb0` (chardev), with:
   - `ioctl(0x4600)` FB_GET_INFO → `struct fb_info_user_k {base,size,width,height,stride,bpp}`
   - `ioctl(0x4601)` FB_SET_MODE → `struct fb_mode_user_k {width,height,stride,bpp}` → `devfs_set_framebuffer_mode()`
+  - `ioctl(0x4602)` FB_FLIP → `struct fb_flip_user_k {src,len,stride,tear}` → flat copy of a user buffer into the framebuffer at offset 0 (see Alternative A)
 - Console device with TIOCGWINSZ stub.
 - Input: `/dev/input0` (keyboard + PS/2 mouse events via `SYS_input_event` / `devfs_input_next`).
 - Vblank substitute: `SYS_fb_vblank_wait` (442) and `SYS_fb_vblank_count` (443).
@@ -72,19 +76,24 @@ Provide the kernel-level display infrastructure that a display server
      (`SYS_fb_vblank_wait`, syscall 442).
    - *Step taken (observable)*: `SYS_fb_vblank_count` (syscall 443) returns
      the current vblank/frame count (backed by `g_timer_ticks`).
-3. **Integration**:
+3. **Page flip** (copy buffer to display memory) with optional tearing.
+   *Step taken (substitute)*: `FB_FLIP` ioctl (request 0x4602) on
+   `/dev/fb0` — flat copy of a user buffer (`src`, `len`) into the
+   framebuffer at offset 0; `tear=1` waits for the next vblank
+   before the copy.
+4. **Integration**:
    - Keep `/dev/fb0` as the dumb framebuffer device; KMS/DRM would own the
      mode/flip path and feed the fb.
    - Expose the vblank counter to userspace (e.g., `/dev/fb0` ioctl or a
      dedicated device).
-4. **Client shared memory** (separate item, already planned): `shmget`/`shm_open`,
+5. **Client shared memory** (separate item, already planned): `shmget`/`shm_open`,
    `/dev/shm` — required by X11/Wayland clients.
 
 ## Milestones
 
 M1: KMS mode set/query (virtual modes only, no IRQ). *(Substitute: FB_SET_MODE/FB_GET_INFO.)*
 M2: vblank tick + `SYS_fb_vblank_wait`. *(Done as synthetic substitute.)*
-M3: page flip (copy to framebuffer with optional tearing control). *(Not done.)*
+M3: page flip (copy to framebuffer with optional tearing control). *(Done as FB_FLIP ioctl (0x4602) on /dev/fb0: flat copy of a user buffer to fb offset 0; tear=1 waits for a vblank first.)*
 M4: input integration with display (mouse already added). *(Done.)*
 
 ## Why not done now

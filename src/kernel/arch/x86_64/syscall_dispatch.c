@@ -304,6 +304,18 @@ struct fb_mode_user_k {
     uint32_t bpp;
 };
 
+/* Phase M3: FB_FLIP ioctl (request 0x4602) - flip (copy) a buffer
+ * from user memory into the framebuffer. Flat copy: src..src+len is
+ * copied to the framebuffer offset 0; stride is unused; tear=1 waits
+ * for the next vblank before the copy. */
+#define FB_FLIP 0x4602u
+struct fb_flip_user_k {
+    uint64_t src;
+    uint64_t len;
+    uint32_t stride;
+    uint32_t tear;
+};
+
 
 static uint64_t sys_ioctl(struct task *t, struct user_context *f) {
     struct file *file = fd_get(t, (int)f->rdi);
@@ -325,6 +337,33 @@ static uint64_t sys_ioctl(struct task *t, struct user_context *f) {
         devfs_get_framebuffer(&info.base, &info.size, &info.width, &info.height, &info.stride, &info.bpp);
         if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(info), 1)) return (uint64_t)-EFAULT;
         if (vmm_copy_to_user(task_pml4(t), f->rdx, &info, sizeof(info)) != 0) return (uint64_t)-EFAULT;
+        return 0;
+    }
+    /* Phase M3: framebuffer flip ioctl (request 0x4602) */
+    if (file->ino->kind == INODE_CHRDEV && (file->ino->rdev >> 8) == 29 && req == FB_FLIP) {
+        if (!t->cr3) return (uint64_t)-ENOSYS;
+        struct fb_flip_user_k flip;
+        if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(flip), 1)) return (uint64_t)-EFAULT;
+        if (vmm_copy_from_user(task_pml4(t), f->rdx, &flip, sizeof(flip)) != 0)
+            return (uint64_t)-EFAULT;
+        uint64_t fbbase, fbsize;
+        devfs_get_framebuffer(&fbbase, &fbsize, NULL, NULL, NULL, NULL);
+        if (!fbbase || !fbsize) return (uint64_t)-EINVAL;
+        uint64_t copy = flip.len;
+        if (copy > fbsize) copy = fbsize;
+        if (copy && !vmm_user_range_valid(t->cr3, flip.src, copy, 0))
+            return (uint64_t)-EFAULT;
+        /* tear=1: wait for the next vblank before the flip */
+        if (flip.tear) {
+            uint64_t start = g_timer_ticks;
+            while (g_timer_ticks - start < 1)
+                __asm__ volatile("pause");
+        }
+        if (copy) {
+            uint8_t *dst = (uint8_t *)(uintptr_t)(HHDM_BASE + fbbase);
+            if (vmm_copy_from_user(task_pml4(t), flip.src, dst, (size_t)copy) != 0)
+                return (uint64_t)-EFAULT;
+        }
         return 0;
     }
     int is_console = (file->ino->kind == INODE_CHRDEV) &&

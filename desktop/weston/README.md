@@ -17,8 +17,10 @@ still missing for the Weston+Xwayland path:
 
 ## What is already available (Phase 0/1 + vblank substitute)
 
-- Framebuffer `/dev/fb0` with `ioctl(0x4600)` (FB_GET_INFO) and
-  `ioctl(0x4601)` (FB_SET_MODE).
+- Framebuffer `/dev/fb0` with `ioctl(0x4600)` (FB_GET_INFO),
+  `ioctl(0x4601)` (FB_SET_MODE), and `ioctl(0x4602)` (FB_FLIP, the
+  page-flip substitute: flat copy of a user buffer into the fb at
+  offset 0; `tear=1` waits for a vblank first).
 - Input: `/dev/input0` device (keyboard + PS/2 mouse events); `SYS_input_event`
   (441) syscall.
 - Vblank substitute: `SYS_fb_vblank_wait` (442) and `SYS_fb_vblank_count`

@@ -9,9 +9,32 @@ struct fb_info_user {
     unsigned bpp;
 };
 #define FB_IOCTL_GET_INFO 0x4600UL
+#define FB_IOCTL_FLIP 0x4602UL
 
-static void put_px(unsigned int *fb, unsigned stride, unsigned x, unsigned y, unsigned c) {
-    fb[y * stride + x] = c;
+/* Must match the kernel's struct fb_flip_user_k. Flat copy: src..src+len
+ * is copied into the framebuffer at offset 0; stride is unused;
+ * tear=1 waits for the next vblank before the copy. */
+struct fb_flip_user_k {
+    unsigned long src;
+    unsigned long len;
+    unsigned stride;
+    unsigned tear;
+};
+
+/* FB_FLIP with the given tear value; then read the fb back from
+ * offset 0 and verify the copied bytes. Returns 0 on match. */
+static int fb_flip_test(int fd, unsigned char *buf, unsigned long n, unsigned tear) {
+    struct fb_flip_user_k flip;
+    flip.src = (unsigned long)buf;
+    flip.len = n;
+    flip.stride = 0;
+    flip.tear = tear;
+    if (syscall3(SYS_ioctl, fd, FB_IOCTL_FLIP, (long)&flip) < 0) return -1;
+    lseek(fd, 0, 0);
+    unsigned char tmp[16];
+    int rn = read(fd, tmp, sizeof(tmp));
+    if (rn <= 0 || memcmp(tmp, buf, (unsigned long)rn) != 0) return -1;
+    return 0;
 }
 
 int main(void) {
@@ -42,6 +65,20 @@ int main(void) {
         write(fd, line, info.stride * 4);
     }
     free(line);
+
+    /* Phase M3: FB_FLIP test - copy a buffer into the fb at offset 0,
+     * then read the fb back and verify. */
+    if (!info.size) { printf("fbtest: no fb size\n"); close(fd); return 1; }
+    {
+        unsigned char *buf = (unsigned char *)malloc(info.size);
+        if (!buf) { printf("fbtest: flip no mem\n"); close(fd); return 1; }
+        for (unsigned long i = 0; i < info.size; i++) buf[i] = (unsigned char)(i * 7 + 3);
+        if (fb_flip_test(fd, buf, info.size, 0) == 0)
+            printf("fbtest: flip ok\n");
+        else
+            printf("fbtest: flip verify failed\n");
+        free(buf);
+    }
     printf("fbtest: done\n");
     close(fd);
     return 0;

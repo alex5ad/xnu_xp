@@ -218,15 +218,55 @@ int macho_load_user_into(uint64_t *pml4, const void *image, size_t size,
     return 0;
 }
 
+/* If image is a fat (universal) file, return the x86_64 slice
+ * (buf, buf_size). Otherwise return the image itself. */
+static int macho_extract_slice(const void *image, size_t size,
+                               const uint8_t **buf, size_t *buf_size) {
+    const uint8_t *p = (const uint8_t *)image;
+    if (size < 8) return -1;
+    uint32_t magic = (uint32_t)p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24);
+    if (magic != 0xCAFEBABE) {
+        *buf = (const uint8_t *)image;
+        *buf_size = size;
+        return 0;
+    }
+    if (size < 8) return -1;
+    uint32_t nfat = (uint32_t)p[4] | ((uint32_t)p[5]<<8) | ((uint32_t)p[6]<<16) | ((uint32_t)p[7]<<24);
+    for (uint32_t i = 0; i < nfat; i++) {
+        uint64_t off = 8 + (uint64_t)i * 24;
+        if (off + 24 > size) return -1;
+        uint32_t cputype;
+        uint64_t foff, fsize;
+        memcpy(&cputype, p + off, 4);
+        memcpy(&foff, p + off + 8, 8);
+        memcpy(&fsize, p + off + 16, 8);
+        if (cputype == CPU_TYPE_X86_64) {
+            if (foff > size || fsize > size - foff) return -1;
+            *buf = p + foff;
+            *buf_size = (size_t)fsize;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int macho_load_user(const void *image, size_t size, struct macho_image *out) {
     uint64_t *pml4 = vmm_new_user_pml4();
     if (!pml4) return -1;
-    if (macho_load_user_into(pml4, image, size, out) != 0) return -1;
+    if (macho_load_user_from_image(pml4, image, size, out) != 0) return -1;
 
     serial_write("[macho] user image loaded entry=");
     serial_write_hex64(out->entry);
     serial_write("\n");
     return 0;
+}
+
+int macho_load_user_from_image(uint64_t *pml4, const void *image, size_t size,
+                               struct macho_image *out) {
+    const uint8_t *buf;
+    size_t buf_size;
+    if (macho_extract_slice(image, size, &buf, &buf_size) != 0) return -1;
+    return macho_load_user_into(pml4, buf, buf_size, out);
 }
 
 static int vfs_read_exact(struct file *f, uint64_t off, void *buf, size_t len) {
@@ -249,7 +289,7 @@ int macho_load_user_from_vfs(uint64_t *pml4, struct file *file, size_t size,
         kfree(buf);
         return -1;
     }
-    int rc = macho_load_user_into(pml4, buf, size, out);
+    int rc = macho_load_user_from_image(pml4, buf, size, out);
     kfree(buf);
     if (rc == 0) {
         serial_write("[macho] user image loaded entry=");

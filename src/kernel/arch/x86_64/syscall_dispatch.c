@@ -1000,7 +1000,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
             if (m == 0xFEEDFACFU || m == 0xFEEDFACEU || m == 0xCAFEBABEU || m == 0xBEBAFECAU) {
                 struct macho_image mimg;
                 memset(&mimg, 0, sizeof(mimg));
-                if (macho_load_user_into(new_pml4, image, size, &mimg) != 0) {
+                if (macho_load_user_from_image(new_pml4, image, size, &mimg) != 0) {
                     serial_write("[exec] macho load failed path="); serial_write(path); serial_write("\n");
                     vmm_destroy_user_pml4(new_pml4);
                     return (uint64_t)-8; /* ENOEXEC */

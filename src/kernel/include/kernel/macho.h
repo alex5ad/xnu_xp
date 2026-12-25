@@ -16,5 +16,7 @@ struct macho_image {
 int macho_load_user(const void *image, size_t size, struct macho_image *out);
 int macho_load_user_into(uint64_t *pml4, const void *image, size_t size,
                          struct macho_image *out);
+int macho_load_user_from_image(uint64_t *pml4, const void *image, size_t size,
+                               struct macho_image *out);
 int macho_load_user_from_vfs(uint64_t *pml4, struct file *file, size_t size,
                              struct macho_image *out);

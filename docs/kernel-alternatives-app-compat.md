@@ -100,9 +100,17 @@ compatibility-layer projects offer the most viable foundation?
    started from Mach-O files):
    - implement the BSD-class syscall numbers (`0x2000000 + n`) by
      reusing the existing Linux/BSD syscall dispatch,
-   - implement a first subset of Mach traps (negative numbers),
    - dispatch via the Darwin convention (x86_64 `syscall` with class
      in the top byte of `rax`; arm64 `svc 0x80` with number in `x16`).
+   *Step taken*: implemented in xnu_xp — `struct task` gains an `is_macho`
+   flag set in `sys_execve` when the loaded image is Mach-O; a static
+   Darwin-number → Linux-number table (60 entries from
+   `xnu/bsd/kern/syscalls.master` matched to `SYS_<name>` in
+   `kernel/syscall.h`) plus a dispatch hook in `syscall_dispatch_inner`
+   translates `rax = 0x2000000 + n` to the Linux number; unmapped numbers
+   return `-ENOSYS`.
+   - implement a first subset of Mach traps (negative numbers):
+     *deferred to a later subset*.
 3. **dyld integration**: start with a machrun-style loader for simple
    static Mach-O CLI tools; the real dyld can follow (needs Apple
    cache files).

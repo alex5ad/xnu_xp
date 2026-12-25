@@ -58,6 +58,98 @@ extern volatile uint64_t g_timer_ticks;
 static uint64_t next_mmap_va = USER_MMAP_BASE;
 static uint64_t random_state = 0x123456789ABCDEFULL;
 
+/* ---- Darwin (Mach-O) BSD-class syscall personality ---- */
+/*
+ * x86_64 Darwin BSD-class syscalls arrive as rax = 0x2000000 + n.
+ * For tasks whose image came from a Mach-O file (t->is_macho), translate
+ * the Darwin number n to the Linux syscall number this kernel dispatches,
+ * then fall through to the normal switch.  Mach traps (negative rax) are a
+ * later subset and are left alone here.
+ */
+struct darwin_map {
+    uint32_t darwin;
+    uint32_t linux;
+};
+
+/* Sorted by darwin number.  Derived from xnu/bsd/kern/syscalls.master:
+ * number -> proto name (strip sys_ prefix) -> SYS_<name> in syscall.h. */
+static const struct darwin_map darwin_syscall_map[] = {
+    {   1,  60 }, /* exit */
+    {   3,   0 }, /* read */
+    {   4,   1 }, /* write */
+    {   5,   2 }, /* open */
+    {   6,   3 }, /* close */
+    {   7,  61 }, /* wait4 */
+    {  10,  87 }, /* unlink */
+    {  12,  80 }, /* chdir */
+    {  20,  39 }, /* getpid */
+    {  24, 102 }, /* getuid */
+    {  25, 107 }, /* geteuid */
+    {  33,  21 }, /* access */
+    {  37,  62 }, /* kill */
+    {  39, 110 }, /* getppid */
+    {  41,  32 }, /* dup */
+    {  42,  22 }, /* pipe */
+    {  43, 108 }, /* getegid */
+    {  47, 104 }, /* getgid */
+    {  53, 131 }, /* sigaltstack */
+    {  54,  16 }, /* ioctl */
+    {  57,  88 }, /* symlink */
+    {  58,  89 }, /* readlink */
+    {  59,  59 }, /* execve */
+    {  60,  95 }, /* umask */
+    {  73,  11 }, /* munmap */
+    {  74,  10 }, /* mprotect */
+    {  75,  28 }, /* madvise */
+    {  90,  33 }, /* dup2 */
+    {  92,  72 }, /* fcntl */
+    {  95,  74 }, /* fsync */
+    { 117,  98 }, /* getrusage */
+    { 120,  19 }, /* readv */
+    { 121,  20 }, /* writev */
+    { 123,  93 }, /* fchown */
+    { 124,  91 }, /* fchmod */
+    { 128,  82 }, /* rename */
+    { 136,  83 }, /* mkdir */
+    { 137,  84 }, /* rmdir */
+    { 157, 137 }, /* statfs */
+    { 158, 138 }, /* fstatfs */
+    { 187,  75 }, /* fdatasync */
+    { 188,   4 }, /* stat */
+    { 189,   5 }, /* fstat */
+    { 190,   6 }, /* lstat */
+    { 197,   9 }, /* mmap */
+    { 199,   8 }, /* lseek */
+    { 201,  77 }, /* ftruncate */
+    { 230,   7 }, /* poll */
+    { 234, 191 }, /* getxattr */
+    { 240, 194 }, /* listxattr */
+    { 286, 186 }, /* gettid */
+    { 463, 257 }, /* openat */
+    { 465, 264 }, /* renameat */
+    { 466, 269 }, /* faccessat */
+    { 467, 268 }, /* fchmodat */
+    { 468, 260 }, /* fchownat */
+    { 471, 265 }, /* linkat */
+    { 472, 263 }, /* unlinkat */
+    { 473, 267 }, /* readlinkat */
+    { 475, 258 }, /* mkdirat */
+};
+#define DARWIN_MAP_COUNT (sizeof(darwin_syscall_map) / sizeof(darwin_syscall_map[0]))
+
+static uint32_t darwin_to_linux(uint32_t n) {
+    /* Binary search over the sorted table. */
+    size_t lo = 0, hi = DARWIN_MAP_COUNT;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (darwin_syscall_map[mid].darwin < n) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < DARWIN_MAP_COUNT && darwin_syscall_map[lo].darwin == n)
+        return darwin_syscall_map[lo].linux;
+    return (uint32_t)-1; /* unmapped */
+}
+
 static inline void wrmsr(uint32_t msr, uint64_t v) {
     uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
     __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(msr));
@@ -1002,6 +1094,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
             if (m == 0xFEEDFACFU || m == 0xFEEDFACEU || m == 0xCAFEBABEU || m == 0xBEBAFECAU ||
                 m2 == 0xFEEDFACFU || m2 == 0xFEEDFACEU || m2 == 0xCAFEBABEU) {
                 is_macho = 1;
+                t->is_macho = 1;
             }
         }
         if (is_macho) {
@@ -1050,6 +1143,7 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
                 img.phdr_vaddr = 0;
                 img.phnum = 0;
                 memset(img.interp, 0, sizeof(img.interp));
+                t->is_macho = 1;
                 load_rc = 0;
             } else {
                 load_rc = elf_load_user_into(new_pml4, image, size, &img);
@@ -1422,6 +1516,18 @@ uint64_t syscall_dispatch(struct user_context *f) {
 static uint64_t syscall_dispatch_inner(struct user_context *f) {
     struct task *t = sched_current();
     if (!t) return (uint64_t)-ENOSYS;
+
+    /* Darwin (Mach-O) BSD-class syscall personality:
+     * rax = 0x2000000 + n.  Translate to the Linux number this kernel
+     * dispatches.  Unmapped -> -ENOSYS.  Mach traps (negative rax) pass
+     * through unchanged (later subset). */
+    if (t->is_macho && f->rax >= 0x2000000ULL) {
+        uint32_t dn = (uint32_t)(f->rax - 0x2000000ULL);
+        uint32_t ln = darwin_to_linux(dn);
+        if (ln == (uint32_t)-1) return (uint64_t)-ENOSYS;
+        f->rax = ln;
+    }
+
     switch (f->rax) {
     case SYS_write:
         return t->cr3 ? sys_write_file(t, f) : (uint64_t)-EBADF;

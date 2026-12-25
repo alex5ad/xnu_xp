@@ -91,6 +91,8 @@ struct task {
     uint64_t kernel_stack_top;
     uint64_t rsp;
     uint64_t cr3;              /* user PML4 physical; 0 means kernel PML4 */
+    int is_macho;              /* 1 if this task's image came from a Mach-O file
+                                 (Darwin syscall personality applies) */
     uint64_t user_rip;
     uint64_t user_rsp;
     uint64_t user_rax;

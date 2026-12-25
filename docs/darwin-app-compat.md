@@ -17,8 +17,17 @@ without breaking the Linux-ABI core.
    + `LC_MAIN`), including fat/universal files (the x86_64 slice is
    extracted). Implemented in `src/kernel/exec/macho.c` and wired into
    the exec path (vfs and initramfs). Dynamic linking (dyld) is still open.
-3. **Syscall personality**: Darwin x86_64 syscall table (class/number encoding)
-   selected per process image type.
+3. **Syscall personality**: Darwin x86_64 BSD-class syscalls (`rax =
+   0x2000000 + n`) are translated to the Linux syscall dispatch for tasks
+   whose image came from a Mach-O file (per-process `t->is_macho` flag, set
+   in `sys_execve`).
+   *Step taken*: implemented in `src/kernel/arch/x86_64/syscall_dispatch.c`
+   — a static Darwin-number → Linux-number table (60 entries parsed from
+   `xnu/bsd/kern/syscalls.master`, matched to `SYS_<name>` in
+   `kernel/syscall.h`) plus a dispatch hook in `syscall_dispatch_inner`
+   that subtracts `0x2000000` and looks up the number; unmapped numbers
+   return `-ENOSYS`. Mach traps (negative rax) are a later subset, still
+   open. Dynamic linking (dyld) is still open.
 4. **dyld/userland**: run static/simple Mach-O first; then dyld/shared cache deps.
 5. **Runtime shims**: libSystem minimal surfaces (malloc, pthread stubs, BSD
    syscalls), Mach ports stubs only where required.

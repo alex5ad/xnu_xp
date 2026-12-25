@@ -150,6 +150,26 @@ static uint32_t darwin_to_linux(uint32_t n) {
     return (uint32_t)-1; /* unmapped */
 }
 
+/* ---- Mach traps (negative rax) for Mach-O tasks ---- */
+/*
+ * XNU x86_64 Mach traps arrive as a negative int32 in rax.  They are
+ * separate from the BSD class (0x2000000 + n) and are only meaningful for
+ * tasks whose image came from a Mach-O file.  This is a stub subset: every
+ * trap returns -ENOSYS until the individual traps are implemented.  Common
+ * traps to add here (task_self, thread_self, mach_reply_port,
+ * mach_port_allocate, mach_port_deallocate, ...).
+ */
+static uint64_t mach_trap_dispatch(struct task *t, int32_t trap) {
+    (void)t;
+    switch (trap) {
+    default:
+        serial_write("[syscall] mach trap=");
+        serial_write_dec64((uint64_t)(uint32_t)trap);
+        serial_write("\n");
+        return (uint64_t)-ENOSYS;
+    }
+}
+
 static inline void wrmsr(uint32_t msr, uint64_t v) {
     uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
     __asm__ volatile("wrmsr" :: "a"(lo), "d"(hi), "c"(msr));
@@ -1519,13 +1539,18 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
 
     /* Darwin (Mach-O) BSD-class syscall personality:
      * rax = 0x2000000 + n.  Translate to the Linux number this kernel
-     * dispatches.  Unmapped -> -ENOSYS.  Mach traps (negative rax) pass
-     * through unchanged (later subset). */
-    if (t->is_macho && f->rax >= 0x2000000ULL) {
-        uint32_t dn = (uint32_t)(f->rax - 0x2000000ULL);
-        uint32_t ln = darwin_to_linux(dn);
-        if (ln == (uint32_t)-1) return (uint64_t)-ENOSYS;
-        f->rax = ln;
+     * dispatches.  Unmapped -> -ENOSYS.  Mach traps (negative rax as int64)
+     * are routed to mach_trap_dispatch (stub subset below). */
+    if (t->is_macho) {
+        if ((int64_t)f->rax < 0) {
+            return mach_trap_dispatch(t, (int32_t)f->rax);
+        }
+        if (f->rax >= 0x2000000ULL) {
+            uint32_t dn = (uint32_t)(f->rax - 0x2000000ULL);
+            uint32_t ln = darwin_to_linux(dn);
+            if (ln == (uint32_t)-1) return (uint64_t)-ENOSYS;
+            f->rax = ln;
+        }
     }
 
     switch (f->rax) {

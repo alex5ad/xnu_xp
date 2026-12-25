@@ -26,8 +26,13 @@ without breaking the Linux-ABI core.
    `xnu/bsd/kern/syscalls.master`, matched to `SYS_<name>` in
    `kernel/syscall.h`) plus a dispatch hook in `syscall_dispatch_inner`
    that subtracts `0x2000000` and looks up the number; unmapped numbers
-   return `-ENOSYS`. Mach traps (negative rax) are a later subset, still
-   open. Dynamic linking (dyld) is still open.
+   return `-ENOSYS`. Mach traps (negative rax) are routed to a stub
+   `mach_trap_dispatch` that returns `-ENOSYS` (individual traps deferred
+   until Mach IPC exists). Verified end-to-end in QEMU with a hand-built
+   static Mach-O that uses Darwin syscall numbers.
+   Dynamic linking (dyld) groundwork is in `src/kernel/exec/macho.c`
+   (`LC_LOAD_DYLIB`/`LC_LOAD_DYLINKER` paths are recorded in
+   `struct macho_image` for a future dyld); dyld itself is still open.
 4. **dyld/userland**: run static/simple Mach-O first; then dyld/shared cache deps.
 5. **Runtime shims**: libSystem minimal surfaces (malloc, pthread stubs, BSD
    syscalls), Mach ports stubs only where required.

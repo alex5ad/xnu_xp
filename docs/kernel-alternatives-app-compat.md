@@ -110,7 +110,9 @@ compatibility-layer projects offer the most viable foundation?
    translates `rax = 0x2000000 + n` to the Linux number; unmapped numbers
    return `-ENOSYS`.
    - implement a first subset of Mach traps (negative numbers):
-     *deferred to a later subset*.
+     stub `mach_trap_dispatch` added in `syscall_dispatch.c` routes
+     negative `rax` to a per-trap switch that returns `-ENOSYS`; individual
+     traps deferred until Mach IPC exists.
 3. **dyld integration**: start with a machrun-style loader for simple
    static Mach-O CLI tools; the real dyld can follow (needs Apple
    cache files).

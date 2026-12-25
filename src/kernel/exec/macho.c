@@ -7,10 +7,14 @@
 
 #define MH_MAGIC_64     0xfeedfacfU
 #define MH_EXECUTE      0x2
+#define MH_DYLIB        0x6
 #define CPU_TYPE_X86_64 0x01000007U
 
 #define LC_SEGMENT_64   0x19
 #define LC_MAIN         0x80000028U
+#define LC_ID_DYLIB     0xD
+#define LC_LOAD_DYLIB   0xC
+#define LC_LOAD_DYLINKER 0x12
 
 struct mach_header_64 {
     uint32_t magic;
@@ -47,6 +51,20 @@ struct entry_point_command {
     uint32_t cmdsize;
     uint64_t entryoff;
     uint64_t stacksize;
+};
+
+struct dylib {
+    uint32_t offset;           /* path string offset from start of cmd */
+    uint32_t timestamp;
+    uint32_t current_version;
+    uint32_t compatibility_version;
+};
+
+struct dylib_command {
+    uint32_t cmd;
+    uint32_t cmdsize;
+    struct dylib dylib;
+    /* path string follows at (char*)cmd + dylib.offset */
 };
 
 extern void *memcpy(void *dst, const void *src, size_t n);
@@ -167,6 +185,41 @@ static int macho_parse(const void *image, size_t size,
     return 0;
 }
 
+/* Collect the dylib paths referenced by LC_LOAD_DYLIB / LC_LOAD_DYLINKER /
+ * LC_ID_DYLIB into out->dyld_paths[].  Returns 0 on success, -1 if there
+ * are more than MACHO_MAX_DYLIBS or a path is malformed.  The caller is
+ * expected to feed these to a future dyld. */
+static int macho_parse_dylibs(const void *image, size_t size,
+                              struct macho_image *out) {
+    const struct mach_header_64 *h = (const struct mach_header_64 *)image;
+    uint64_t off = sizeof(struct mach_header_64);
+    out->dyld_count = 0;
+    for (uint32_t i = 0; i < h->ncmds; i++) {
+        if (off + sizeof(struct load_command) > size) return -1;
+        const struct load_command *lc = (const struct load_command *)(image + off);
+        if (lc->cmdsize < sizeof(struct load_command) ||
+            (size_t)lc->cmdsize > size - off) return -1;
+        if (lc->cmd == LC_LOAD_DYLIB || lc->cmd == LC_LOAD_DYLINKER ||
+            lc->cmd == LC_ID_DYLIB) {
+            if (lc->cmdsize < sizeof(struct dylib_command)) return -1;
+            const struct dylib_command *dc =
+                (const struct dylib_command *)(image + off);
+            if (out->dyld_count >= MACHO_MAX_DYLIBS) return -1;
+            const char *path = (const char *)image + off + dc->dylib.offset;
+            if ((const uint8_t *)path < (const uint8_t *)image ||
+                (const uint8_t *)path + 1 > (const uint8_t *)image + size)
+                return -1;
+            size_t n = 0;
+            while (path[n] && n + 1 < MACHO_DYLIB_PATH_MAX) n++;
+            if (n + 1 > MACHO_DYLIB_PATH_MAX) return -1;
+            memcpy(out->dyld_paths[out->dyld_count], path, n + 1);
+            out->dyld_count++;
+        }
+        off += lc->cmdsize;
+    }
+    return 0;
+}
+
 int macho_load_user_into(uint64_t *pml4, const void *image, size_t size,
                          struct macho_image *out) {
     if (!pml4 || !image || !out || size < sizeof(struct mach_header_64)) return -1;
@@ -175,15 +228,20 @@ int macho_load_user_into(uint64_t *pml4, const void *image, size_t size,
     const struct mach_header_64 *h = (const struct mach_header_64 *)image;
     if (h->magic != MH_MAGIC_64) return -1;
     if (h->cputype != CPU_TYPE_X86_64) return -1;
-    if (h->filetype != MH_EXECUTE) return -1;
+    if (h->filetype != MH_EXECUTE && h->filetype != MH_DYLIB) return -1;
     if ((size_t)h->sizeofcmds > size) return -1;
 
     uint64_t text_vaddr = 0;
     uint64_t entry_off = 0;
     int have_main = 0;
     if (macho_parse(image, size, &text_vaddr, &entry_off, &have_main) != 0) return -1;
-    if (!have_main || !text_vaddr) return -1;
-    out->entry = text_vaddr + entry_off;
+    if (!text_vaddr) return -1;
+    if (h->filetype == MH_EXECUTE && !have_main) return -1;
+    out->entry = h->filetype == MH_DYLIB ? 0 : (text_vaddr + entry_off);
+
+    /* Record dylib dependencies (LC_LOAD_DYLIB / LC_LOAD_DYLINKER /
+     * LC_ID_DYLIB) for a future dyld. */
+    if (macho_parse_dylibs(image, size, out) != 0) return -1;
 
     /* Map all LC_SEGMENT_64 segments. */
     uint64_t off = sizeof(struct mach_header_64);

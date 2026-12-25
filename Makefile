@@ -108,6 +108,7 @@ CXXWRAP_BIN := $(BUILD)/user/cxx.elf
 PKG_BIN := $(BUILD)/user/pkg.elf
 MUSL_CC ?=
 MUSL_TEST ?= $(BUILD)/user/musl_test.elf
+DARWIN_TEST := $(BUILD)/darwin_test.macho
 
 .DEFAULT_GOAL := all
 .PHONY: all clean dirs cert hooks kernel kernel-user user loader image image-user run
@@ -185,19 +186,22 @@ $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_
 ifneq ($(MUSL_CC),)
 $(MUSL_TEST): user/apps/musl_test.c | dirs
 	$(MUSL_CC) -static -no-pie -o $@ $<
+
+$(DARWIN_TEST): scripts/gen_macho_test.py | dirs
+	python3 $< $@
 endif
 
-$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) | dirs
+$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) $(DARWIN_TEST) | dirs
 	@if [ -n "$(MUSL_CC)" ] && [ -f "$(MUSL_TEST)" ]; then \
 		extra=""; \
 		if [ -f /lib/ld-musl-x86_64.so.1 ]; then extra="$$extra /lib/ld-musl-x86_64.so.1=/lib/ld-musl-x86_64.so.1"; fi; \
 		if [ -f /usr/lib/musl/lib/libc.so ]; then extra="$$extra /lib/libc.so=/usr/lib/musl/lib/libc.so"; fi; \
 		python3 scripts/make_initramfs.py $@ $$extra \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/musl_test=$(MUSL_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/musl_test=$(MUSL_TEST) /bin/darwin_test=$(DARWIN_TEST) /etc/hello.txt=user/data/hello.txt; \
 	else \
 		rm -f "$(MUSL_TEST)"; \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/darwin_test=$(DARWIN_TEST) /etc/hello.txt=user/data/hello.txt; \
 	fi
 
 $(BUILD)/initramfs.o: $(INITRAMFS_BIN) | dirs

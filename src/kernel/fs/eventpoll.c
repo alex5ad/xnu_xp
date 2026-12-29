@@ -320,3 +320,312 @@ int eventpoll_poll(struct file *f, short events, short *rev) {
         return 1;
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* signalfd                                                           */
+/* ------------------------------------------------------------------ */
+
+#define SFD_NONBLOCK  00004000
+#define SFD_CLOEXEC   02000000
+
+struct signalfd_state {
+    uint64_t mask;
+    int flags;
+    struct task *rwait;
+    spinlock_t lock;
+};
+
+static int signalfd_read(struct file *f, void *buf, size_t len, size_t *out) {
+    struct signalfd_state *s = (struct signalfd_state *)f->ino->data;
+    if (!s || len < 8) return -EINVAL;
+    for (;;) {
+        uint64_t flags = spin_lock_irqsave(&s->lock);
+        struct task *t = sched_current();
+        if (!t) { spin_unlock_irqrestore(&s->lock, flags); return -EINVAL; }
+        uint64_t pending = t->sig.pending & s->mask;
+        if (pending) {
+            uint8_t siginfo[8];
+            memset(siginfo, 0, sizeof(siginfo));
+            /* signal number at offset 0 */
+            siginfo[0] = (uint8_t)__builtin_ctzll(pending) + 1;
+            memcpy(buf, siginfo, 8);
+            t->sig.pending &= ~pending;
+            *out = 8;
+            spin_unlock_irqrestore(&s->lock, flags);
+            return 0;
+        }
+        if (f->flags & O_NONBLOCK) {
+            spin_unlock_irqrestore(&s->lock, flags);
+            return -EAGAIN;
+        }
+        s->rwait = t;
+        spin_unlock_irqrestore(&s->lock, flags);
+        sched_block_current(0);
+    }
+}
+
+static int signalfd_write(struct file *f, const void *buf, size_t len, size_t *out) {
+    (void)f;(void)buf;(void)len;(void)out;
+    return -EINVAL;
+}
+
+static void signalfd_release(struct file *f) {
+    struct signalfd_state *s = (struct signalfd_state *)f->ino->data;
+    if (!s) return;
+    struct task *r = NULL;
+    uint64_t flags = spin_lock_irqsave(&s->lock);
+    r = s->rwait; s->rwait = NULL;
+    spin_unlock_irqrestore(&s->lock, flags);
+    if (r) sched_wake_task(r);
+}
+
+static void signalfd_destroy(struct inode *ino) {
+    kfree(ino->data);
+    kfree(ino);
+}
+
+static const struct inode_ops signalfd_ops = {
+    .read = signalfd_read,
+    .write = signalfd_write,
+    .readdir = NULL,
+    .truncate = NULL,
+    .llseek = NULL,
+    .release = signalfd_release,
+    .destroy = signalfd_destroy,
+};
+
+int signalfd_create(struct task *t, int flags) {
+    if (flags & ~(SFD_NONBLOCK | SFD_CLOEXEC)) return -EINVAL;
+    struct signalfd_state *s = (struct signalfd_state *)kzalloc(sizeof(*s));
+    if (!s) return -ENOMEM;
+    s->mask = 0;
+    s->flags = flags;
+    s->rwait = NULL;
+    struct inode *ino = inode_new(INODE_SIGNALFD, 0644, 0, 0, &signalfd_ops, s, NULL, 0);
+    if (!ino) { kfree(s); return -ENOMEM; }
+    struct file *f = (struct file *)kzalloc(sizeof(*f));
+    if (!f) { inode_decref(ino); return -ENOMEM; }
+    f->ino = ino;
+    f->refs = 1;
+    f->flags = O_RDWR | ((flags & SFD_NONBLOCK) ? O_NONBLOCK : 0);
+    f->path[0] = 's'; f->path[1] = 'i'; f->path[2] = 'g'; f->path[3] = 'n'; f->path[4] = 0;
+    int fd = fd_alloc(t, f);
+    if (fd < 0) { file_decref(f); return fd; }
+    return fd;
+}
+
+int signalfd_set_mask(struct task *t, int fd, uint64_t mask) {
+    (void)t;
+    struct file *sf = fd_get(t, fd);
+    if (!sf || sf->ino->kind != INODE_SIGNALFD) { if (sf) file_decref(sf); return -EBADF; }
+    struct signalfd_state *ss = (struct signalfd_state *)sf->ino->data;
+    if (!ss) { file_decref(sf); return -EINVAL; }
+    uint64_t sflags = spin_lock_irqsave(&ss->lock);
+    ss->mask = mask;
+    spin_unlock_irqrestore(&ss->lock, sflags);
+    file_decref(sf);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* timerfd                                                            */
+/* ------------------------------------------------------------------ */
+
+#define TFD_NONBLOCK  00004000
+#define TFD_CLOEXEC   02000000
+#define TFD_TIMER_ABSTIME 1
+
+struct timerfd_state {
+    int clockid;
+    int flags;
+    uint64_t expiry;      /* g_timer_ticks value when timer expires */
+    uint64_t interval;    /* interval in ticks (0 = one-shot) */
+    struct task *rwait;
+    spinlock_t lock;
+    struct timerfd_state *next; /* global list */
+};
+
+#define MAX_TIMERFDS 32
+static struct timerfd_state *g_timerfd_list[MAX_TIMERFDS];
+static spinlock_t g_timerfd_lock = SPINLOCK_INIT;
+
+static int timerfd_read(struct file *f, void *buf, size_t len, size_t *out) {
+    struct timerfd_state *s = (struct timerfd_state *)f->ino->data;
+    if (!s || len < 8) return -EINVAL;
+    for (;;) {
+        uint64_t flags = spin_lock_irqsave(&s->lock);
+        uint64_t now = g_timer_ticks;
+        if (s->expiry > 0 && now >= s->expiry) {
+            uint64_t n = 1;
+            if (s->interval > 0) {
+                s->expiry = now + s->interval;
+            } else {
+                s->expiry = 0; /* one-shot: consumed */
+            }
+            memcpy(buf, &n, 8);
+            *out = 8;
+            spin_unlock_irqrestore(&s->lock, flags);
+            return 0;
+        }
+        if (f->flags & O_NONBLOCK) {
+            spin_unlock_irqrestore(&s->lock, flags);
+            return -EAGAIN;
+        }
+        s->rwait = sched_current();
+        spin_unlock_irqrestore(&s->lock, flags);
+        sched_block_current(0);
+    }
+}
+
+static int timerfd_write(struct file *f, const void *buf, size_t len, size_t *out) {
+    (void)f;(void)buf;(void)len;(void)out;
+    return -EINVAL;
+}
+
+static void timerfd_release(struct file *f) {
+    struct timerfd_state *s = (struct timerfd_state *)f->ino->data;
+    if (!s) return;
+    struct task *r = NULL;
+    uint64_t flags = spin_lock_irqsave(&s->lock);
+    r = s->rwait; s->rwait = NULL;
+    spin_unlock_irqrestore(&s->lock, flags);
+    if (r) sched_wake_task(r);
+}
+
+static void timerfd_destroy(struct inode *ino) {
+    struct timerfd_state *s = (struct timerfd_state *)ino->data;
+    if (s) {
+        uint64_t tflags = spin_lock_irqsave(&g_timerfd_lock);
+        for (int i = 0; i < MAX_TIMERFDS; i++) {
+            if (g_timerfd_list[i] == s) {
+                g_timerfd_list[i] = NULL;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_timerfd_lock, tflags);
+        kfree(s);
+    }
+    kfree(ino);
+}
+
+static const struct inode_ops timerfd_ops = {
+    .read = timerfd_read,
+    .write = timerfd_write,
+    .readdir = NULL,
+    .truncate = NULL,
+    .llseek = NULL,
+    .release = timerfd_release,
+    .destroy = timerfd_destroy,
+};
+
+int timerfd_create_fd(struct task *t, int clockid, int flags) {
+    if (flags & ~(TFD_NONBLOCK | TFD_CLOEXEC)) return -EINVAL;
+    if (clockid != 0 && clockid != 1 && clockid != 4 && clockid != 6 && clockid != 7)
+        return -EINVAL; /* CLOCK_MONOTONIC=1, CLOCK_REALTIME=0, others not supported */
+    struct timerfd_state *s = (struct timerfd_state *)kzalloc(sizeof(*s));
+    if (!s) return -ENOMEM;
+    s->clockid = clockid;
+    s->flags = flags;
+    s->expiry = 0;
+    s->interval = 0;
+    s->next = NULL;
+    struct inode *ino = inode_new(INODE_TIMERFD, 0644, 0, 0, &timerfd_ops, s, NULL, 0);
+    if (!ino) { kfree(s); return -ENOMEM; }
+    struct file *f = (struct file *)kzalloc(sizeof(*f));
+    if (!f) { inode_decref(ino); return -ENOMEM; }
+    f->ino = ino;
+    f->refs = 1;
+    f->flags = O_RDWR | ((flags & TFD_NONBLOCK) ? O_NONBLOCK : 0);
+    f->path[0] = 't'; f->path[1] = 'i'; f->path[2] = 'm'; f->path[3] = 'e'; f->path[4] = 'r'; f->path[5] = 0;
+    int fd = fd_alloc(t, f);
+    if (fd < 0) { file_decref(f); return fd; }
+    /* register in global timerfd list for tick expiry */
+    {
+        uint64_t tflags = spin_lock_irqsave(&g_timerfd_lock);
+        int placed = 0;
+        for (int i = 0; i < MAX_TIMERFDS; i++) {
+            if (!g_timerfd_list[i]) {
+                g_timerfd_list[i] = s;
+                placed = 1;
+                break;
+            }
+        }
+        if (!placed) {
+            spin_unlock_irqrestore(&g_timerfd_lock, tflags);
+            file_decref(f);
+            return -ENOMEM;
+        }
+        spin_unlock_irqrestore(&g_timerfd_lock, tflags);
+    }
+    return fd;
+}
+
+int timerfd_settime_fd(struct task *t, int fd, int flags, uint64_t new_value_uva, uint64_t old_value_uva) {
+    (void)t;(void)flags;
+    struct file *f = fd_get(t, fd);
+    if (!f || f->ino->kind != INODE_TIMERFD) return -EBADF;
+    struct timerfd_state *s = (struct timerfd_state *)f->ino->data;
+    if (!s) { file_decref(f); return -EINVAL; }
+    /* new_value_uva points to struct itimerspec { it_interval, it_value }; each 8 bytes sec + 8 nsec */
+    uint64_t its[4];
+    uint64_t *pml4 = (uint64_t *)(HHDM_BASE + t->cr3);
+    if (!vmm_user_range_valid(t->cr3, new_value_uva, 32, 1)) { file_decref(f); return -EFAULT; }
+    vmm_copy_from_user(pml4, new_value_uva, its, 32);
+    uint64_t sec = its[0]; /* it_value.tv_sec */
+    (void)its[1]; /* it_value.tv_nsec */
+    uint64_t interval_sec = its[2]; /* it_interval.tv_sec */
+    (void)its[3]; /* it_interval.tv_nsec */
+    uint64_t flags_set = (flags & TFD_TIMER_ABSTIME) ? 1 : 0;
+    uint64_t flags_cur = spin_lock_irqsave(&s->lock);
+    if (old_value_uva && vmm_user_range_valid(t->cr3, old_value_uva, 32, 1)) {
+        uint64_t old_its[4] = { s->expiry > g_timer_ticks ? s->expiry - g_timer_ticks : 0, 0,
+                                s->interval, 0 };
+        vmm_copy_to_user(pml4, old_value_uva, old_its, 32);
+    }
+    s->expiry = flags_set ? sec : g_timer_ticks + sec;
+    s->interval = interval_sec;
+    spin_unlock_irqrestore(&s->lock, flags_cur);
+    file_decref(f);
+    return 0;
+}
+
+int timerfd_gettime_fd(struct task *t, int fd, uint64_t curr_value_uva) {
+    struct file *f = fd_get(t, fd);
+    if (!f || f->ino->kind != INODE_TIMERFD) return -EBADF;
+    struct timerfd_state *s = (struct timerfd_state *)f->ino->data;
+    if (!s) { file_decref(f); return -EINVAL; }
+    uint64_t its[4] = { 0 };
+    uint64_t *pml4 = (uint64_t *)(HHDM_BASE + t->cr3);
+    uint64_t flags = spin_lock_irqsave(&s->lock);
+    if (s->expiry > g_timer_ticks) its[0] = s->expiry - g_timer_ticks;
+    its[2] = s->interval;
+    spin_unlock_irqrestore(&s->lock, flags);
+    if (!vmm_user_range_valid(t->cr3, curr_value_uva, 32, 1)) { file_decref(f); return -EFAULT; }
+    vmm_copy_to_user(pml4, curr_value_uva, its, 32);
+    file_decref(f);
+    return 0;
+}
+
+/* timer tick expiry check - called from sched_on_timer_tick */
+void timerfd_tick_check(void) {
+    uint64_t now = g_timer_ticks;
+    uint64_t tflags = spin_lock_irqsave(&g_timerfd_lock);
+    for (int i = 0; i < MAX_TIMERFDS; i++) {
+        struct timerfd_state *s = g_timerfd_list[i];
+        if (!s) continue;
+        if (s->expiry > 0 && now >= s->expiry && s->rwait) {
+            struct task *w = s->rwait;
+            s->rwait = NULL;
+            if (s->interval > 0) {
+                s->expiry = now + s->interval;
+            } else {
+                s->expiry = 0; /* one-shot consumed */
+            }
+            spin_unlock_irqrestore(&g_timerfd_lock, tflags);
+            sched_wake_task(w);
+            /* re-acquire and continue */
+            tflags = spin_lock_irqsave(&g_timerfd_lock);
+        }
+    }
+    spin_unlock_irqrestore(&g_timerfd_lock, tflags);
+}

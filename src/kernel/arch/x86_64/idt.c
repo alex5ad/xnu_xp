@@ -3,6 +3,7 @@
 #include <kernel/panic.h>
 #include <kernel/acpi.h>
 #include <kernel/proc.h>
+#include <kernel/kms.h>
 
 extern void lapic_eoi(void);
 extern int g_timer_source_apic;
@@ -139,6 +140,7 @@ void isr_dispatch(struct registers *r) {
         uint8_t irq = (uint8_t)(r->vector - 32);
         if (irq == 0) {
             g_timer_ticks++;
+            kms_vblank_tick();
             sched_on_timer_tick();
         }
         if (g_timer_source_apic || g_acpi.ioapic_count > 0) lapic_eoi();

@@ -51,10 +51,13 @@ KERNEL_SRCS := \
 	src/kernel/fs/ramfs.c \
 	src/kernel/fs/pipe.c \
 	src/kernel/fs/eventpoll.c \
+	src/kernel/fs/squashfs.c \
 	src/kernel/fs/virtio_blk.c \
 	src/kernel/fs/fatfs.c \
 	src/kernel/fs/ext4fs.c \
 	src/kernel/drivers/fbcon.c \
+	src/kernel/drivers/gfx.c \
+	src/kernel/drivers/kms.c \
 	src/kernel/net/netif_virtio_net.c \
 	src/kernel/net/socket.c \
 	src/kernel/net/lwip_port/sys_arch.c \
@@ -94,6 +97,7 @@ KERNEL_SRCS := \
 	src/kernel/proc/signal.c \
 	src/kernel/proc/sync.c \
 	src/kernel/lib/string.c \
+	src/kernel/lib/decompress.c \
 	src/kernel/kmain.c
 
 BOOT_SRCS := src/boot/efi_main.c src/boot/jump_to_kernel.S
@@ -134,6 +138,7 @@ TRUE_BIN := $(BUILD)/user/true.elf
 FALSE_BIN := $(BUILD)/user/false.elf
 FBINFO_BIN := $(BUILD)/user/fbinfo.elf
 FBTEST_BIN := $(BUILD)/user/fbtest.elf
+XFETCH_BIN := $(BUILD)/user/xfetch.elf
 CCWRAP_BIN := $(BUILD)/user/cc.elf
 CXXWRAP_BIN := $(BUILD)/user/cxx.elf
 PKG_BIN := $(BUILD)/user/pkg.elf
@@ -230,11 +235,11 @@ kernel-user: cert
 image-user: cert
 	$(MAKE) WITH_USER_INIT=1 image
 
-USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c user/apps/hello.c user/apps/sh.c user/apps/echo.c user/apps/cat.c user/apps/ls.c user/apps/env.c user/apps/mkdir.c user/apps/rm.c user/apps/touch.c user/apps/pwd.c user/apps/uname.c user/apps/true.c user/apps/false.c user/apps/fbinfo.c user/apps/fbtest.c user/apps/cc.c user/apps/cxx.c user/apps/pkg.c user/apps/inflate.h \
-                  user/lib/syscall.S user/lib/libc_min.c \
+USER_ELF_SRCS := user/apps/init.mm user/apps/abi_test.c user/apps/hello.c user/apps/sh.c user/apps/echo.c user/apps/cat.c user/apps/ls.c user/apps/env.c user/apps/mkdir.c user/apps/rm.c user/apps/touch.c user/apps/pwd.c user/apps/uname.c user/apps/true.c user/apps/false.c user/apps/fbinfo.c user/apps/fbtest.c user/apps/xfetch.c user/apps/cc.c user/apps/cxx.c user/apps/pkg.c user/apps/inflate.h \
+                  user/lib/syscall.S user/lib/libc_min.c user/lib/jpeg.c \
                   user/include/sys/syscall.h user/user.ld
 
-$(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN): $(USER_ELF_SRCS) | dirs
+$(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(XFETCH_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN): $(USER_ELF_SRCS) | dirs
 	$(MAKE) -C user
 
 ifneq ($(MUSL_CC),)
@@ -254,17 +259,17 @@ $(SHM_TEST): /tmp/opencode/shm_test.c | dirs
 	$(MUSL_CC) -static -o $@ $<
 endif
 
-$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN) $(TOYBOX_BIN) $(SHM_TEST) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) $(DARWIN_TEST) | dirs
+$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(XFETCH_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN) $(TOYBOX_BIN) $(SHM_TEST) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) $(DARWIN_TEST) | dirs
 	@if [ -n "$(MUSL_CC)" ] && [ -f "$(MUSL_TEST)" ]; then \
 		extra=""; \
 		if [ -f /lib/ld-musl-x86_64.so.1 ]; then extra="$$extra /lib/ld-musl-x86_64.so.1=/lib/ld-musl-x86_64.so.1"; fi; \
 		if [ -f /usr/lib/musl/lib/libc.so ]; then extra="$$extra /lib/libc.so=/usr/lib/musl/lib/libc.so"; fi; \
 		python3 scripts/make_initramfs.py $@ $$extra \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/musl_test=$(MUSL_TEST) /bin/dyn_hello=$(DYN_TEST) /bin/darwin_test=$(DARWIN_TEST) /bin/toybox=$(TOYBOX_BIN) /bin/shm_test=$(SHM_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/xfetch=$(XFETCH_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/musl_test=$(MUSL_TEST) /bin/dyn_hello=$(DYN_TEST) /bin/darwin_test=$(DARWIN_TEST) /bin/toybox=$(TOYBOX_BIN) /bin/shm_test=$(SHM_TEST) /etc/hello.txt=user/data/hello.txt; \
 	else \
 		rm -f "$(MUSL_TEST)"; \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/dyn_hello=$(DYN_TEST) /bin/darwin_test=$(DARWIN_TEST) /bin/toybox=$(TOYBOX_BIN) /bin/shm_test=$(SHM_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/xfetch=$(XFETCH_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/dyn_hello=$(DYN_TEST) /bin/darwin_test=$(DARWIN_TEST) /bin/toybox=$(TOYBOX_BIN) /bin/shm_test=$(SHM_TEST) /etc/hello.txt=user/data/hello.txt; \
 	fi
 
 $(BUILD)/initramfs.o: $(INITRAMFS_BIN) | dirs
@@ -316,7 +321,12 @@ ARM_KERNEL_SRCS := \
 	src/kernel/fs/ramfs.c \
 	src/kernel/fs/pipe.c \
 	src/kernel/fs/eventpoll.c \
+	src/kernel/fs/squashfs.c \
+	src/kernel/drivers/fbcon.c \
+	src/kernel/drivers/gfx.c \
+	src/kernel/drivers/kms.c \
 	src/kernel/lib/string.c \
+	src/kernel/lib/decompress.c \
 	src/kernel/arch/aarch64/kmain.c \
 	src/kernel/arch/aarch64/sched.c \
 	src/kernel/arch/aarch64/stubs.c

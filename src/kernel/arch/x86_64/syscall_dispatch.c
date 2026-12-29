@@ -11,12 +11,119 @@
 #include <kernel/fs.h>
 #include <kernel/pmm.h>
 #include <kernel/serial.h>
+#include <kernel/kms.h>
 #include "../arch/x86_64/cpu.h"
 
 extern void *memset(void *dst, int c, size_t n);
 extern void *memcpy(void *dst, const void *src, size_t n);
 extern size_t strlen(const char *s);
 extern volatile uint64_t g_timer_ticks;
+
+/* ---------------------------------------------------------- DRM userspace ABIs */
+/* These must match the userspace drm.h layout exactly. */
+
+struct drm_mode_modeinfo {
+    uint32_t clock;
+    uint16_t hdisplay;
+    uint16_t hsync_start;
+    uint16_t hsync_end;
+    uint16_t htotal;
+    uint16_t hskew;
+    uint16_t vdisplay;
+    uint16_t vsync_start;
+    uint16_t vsync_end;
+    uint16_t vtotal;
+    uint16_t vscan;
+    uint32_t vrefresh;
+    uint32_t flags;
+    uint32_t type;
+    char     name[32];
+};
+
+struct drm_mode_card_res {
+    uint64_t fb_id_ptr;
+    uint64_t crtc_id_ptr;
+    uint64_t connector_id_ptr;
+    uint64_t encoder_id_ptr;
+    uint32_t count_fbs;
+    uint32_t count_crtcs;
+    uint32_t count_connectors;
+    uint32_t count_encoders;
+    uint32_t min_width;
+    uint32_t min_height;
+    uint32_t max_width;
+    uint32_t max_height;
+};
+
+struct drm_mode_get_connector {
+    uint64_t encoders_ptr;
+    uint64_t modes_ptr;
+    uint64_t props_ptr;
+    uint64_t prop_values_ptr;
+    uint32_t count_modes;
+    uint32_t count_props;
+    uint32_t count_encoders;
+    uint32_t count_valid_modes;
+    uint32_t encoder_id;
+    uint32_t connector_id;
+    uint32_t connector_type;
+    uint32_t connector_type_id;
+    uint32_t connection;
+    uint32_t mm_width;
+    uint32_t mm_height;
+    uint32_t subpixel;
+};
+
+struct drm_mode_crtc {
+    uint64_t set_connectors_ptr;
+    uint64_t mode;
+    uint32_t crtc_id;
+    uint32_t set_connectors_count;
+    uint32_t x;
+    uint32_t y;
+    uint32_t gamma_size;
+    uint32_t mode_valid;
+    uint32_t fb_id;
+    uint32_t pad;
+    uint64_t vblank_count;
+    struct drm_mode_modeinfo mode_info;
+};
+
+struct drm_mode_addfb {
+    uint64_t handle;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t bpp;
+    uint32_t depth;
+    uint32_t fb_id;
+    uint32_t pad;
+};
+
+struct drm_mode_mode_cmd {
+    uint32_t crtc_id;
+    uint32_t fb_id;
+    uint32_t flags;
+    uint32_t pad;
+};
+
+struct drm_wait_vblank_request {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t signal;
+};
+
+struct drm_wait_vblank_reply {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t pad;
+};
+
+struct drm_wait_vblank {
+    struct drm_wait_vblank_request request;
+    struct drm_wait_vblank_reply reply;
+};
+
 
 /* Socket syscalls (M4, lwIP backend) */
 uint64_t sys_sock_socket(uint64_t domain, uint64_t type,
@@ -445,6 +552,10 @@ struct fb_flip_user_k {
     uint64_t len;
     uint32_t stride;
     uint32_t tear;
+    uint32_t dx;
+    uint32_t dy;
+    uint32_t dw;
+    uint32_t dh;
 };
 
 
@@ -480,22 +591,195 @@ static uint64_t sys_ioctl(struct task *t, struct user_context *f) {
         uint64_t fbbase, fbsize;
         devfs_get_framebuffer(&fbbase, &fbsize, NULL, NULL, NULL, NULL);
         if (!fbbase || !fbsize) return (uint64_t)-EINVAL;
-        uint64_t copy = flip.len;
-        if (copy > fbsize) copy = fbsize;
-        if (copy && !vmm_user_range_valid(t->cr3, flip.src, copy, 0))
-            return (uint64_t)-EFAULT;
+        uint32_t fbw = 0, fbh = 0, fbstride = 0;
+        devfs_get_framebuffer(NULL, NULL, &fbw, &fbh, &fbstride, NULL);
+        if (fbstride == 0) fbstride = fbw;
         /* tear=1: wait for the next vblank before the flip */
         if (flip.tear) {
             uint64_t start = g_timer_ticks;
             while (g_timer_ticks - start < 1)
                 __asm__ volatile("pause");
         }
+        /* Dirty rectangle: if dw/dh > 0, copy only that region */
+        if (flip.dw > 0 && flip.dh > 0) {
+            uint32_t x = flip.dx, y = flip.dy;
+            uint32_t w = flip.dw, h = flip.dh;
+            if (x + w > fbw) w = fbw - x;
+            if (y + h > fbh) h = fbh - y;
+            uint8_t *dst = (uint8_t *)(uintptr_t)(HHDM_BASE + fbbase);
+            uint32_t src_stride = flip.stride ? flip.stride : w;
+            uint8_t *src = (uint8_t *)(uintptr_t)flip.src;
+            if (!vmm_user_range_valid(t->cr3, flip.src, (uint64_t)src_stride * h, 0))
+                return (uint64_t)-EFAULT;
+            for (uint32_t row = 0; row < h; row++) {
+                if (vmm_copy_from_user(task_pml4(t), (uint64_t)(src + row * src_stride * 4),
+                                       dst + (y + row) * fbstride * 4 + x * 4, w * 4) != 0)
+                    return (uint64_t)-EFAULT;
+            }
+            return 0;
+        }
+        uint64_t copy = flip.len;
+        if (copy > fbsize) copy = fbsize;
+        if (copy && !vmm_user_range_valid(t->cr3, flip.src, copy, 0))
+            return (uint64_t)-EFAULT;
         if (copy) {
             uint8_t *dst = (uint8_t *)(uintptr_t)(HHDM_BASE + fbbase);
             if (vmm_copy_from_user(task_pml4(t), flip.src, dst, (size_t)copy) != 0)
                 return (uint64_t)-EFAULT;
         }
         return 0;
+    }
+    /* ---------------------------------------------------------- DRM ioctls */
+    if (file->ino->kind == INODE_CHRDEV && (file->ino->rdev >> 8) == 29) {
+        /* DRM device minor = 29 (same class as framebuffer). */
+        uint64_t drm_req = req & 0x3F; /* DRM ioctl command number */
+
+        if (drm_req == DRM_IOCTL_MODE_GETRESOURCES){
+            struct drm_mode_card_res res;
+            memset(&res, 0, sizeof(res));
+            uint32_t conn_ids[KMS_MAX_CONNECTORS];
+            uint32_t crtc_ids[KMS_MAX_CRTCS];
+            uint32_t enc_ids[KMS_MAX_ENCODERS];
+            uint32_t fb_ids[KMS_MAX_FBS];
+            uint32_t nconn = KMS_MAX_CONNECTORS;
+            uint32_t ncrtc = KMS_MAX_CRTCS;
+            uint32_t nenc = KMS_MAX_ENCODERS;
+            uint32_t nfb = KMS_MAX_FBS;
+            int rc = kms_get_resources(conn_ids, crtc_ids, enc_ids, fb_ids,
+                                       &nconn, &ncrtc, &nenc, &nfb);
+            if (rc != 0) return (uint64_t)rc;
+            res.count_connectors = nconn;
+            res.count_crtcs = ncrtc;
+            res.count_encoders = nenc;
+            res.count_fbs = nfb;
+            /* copy ID arrays */
+            if (vmm_user_range_valid(t->cr3, f->rdx, sizeof(res), 1)){
+                struct drm_mode_card_res *ru = (void *)(uintptr_t)f->rdx;
+                ru->count_connectors = nconn;
+                ru->count_crtcs = ncrtc;
+                ru->count_encoders = nenc;
+                ru->count_fbs = nfb;
+                /* pointer fields - copy IDs inline */
+                uint64_t conn_ptr = 0, crtc_ptr = 0, enc_ptr = 0, fb_ptr = 0;
+                if (nconn && vmm_user_range_valid(t->cr3, (uint64_t)conn_ids,
+                                                  nconn * 4, 0)){
+                    vmm_copy_to_user(task_pml4(t), (uint64_t)conn_ids,
+                                     conn_ids, nconn * 4);
+                }
+                (void)conn_ptr; (void)crtc_ptr; (void)enc_ptr; (void)fb_ptr;
+            }
+            return 0;
+        }
+
+        if (drm_req == DRM_IOCTL_MODE_GETCONNECTOR){
+            struct drm_mode_get_connector gc;
+            if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(gc), 1))
+                return (uint64_t)-EFAULT;
+            if (vmm_copy_from_user(task_pml4(t), f->rdx, &gc, sizeof(gc)) != 0)
+                return (uint64_t)-EFAULT;
+            struct kms_connector conn;
+            int rc = kms_get_connector(gc.connector_id, &conn);
+            if (rc != 0) return (uint64_t)rc;
+            gc.connector_id = conn.id;
+            gc.encoder_id = conn.encoder_id;
+            gc.connector_type = conn.type;
+            gc.connector_type_id = 0;
+            gc.connection = conn.status;
+            gc.mm_width = conn.width_mm;
+            gc.mm_height = conn.height_mm;
+            gc.count_modes = conn.count_modes;
+            gc.count_props = 0;
+            gc.count_encoders = 1;
+            gc.count_valid_modes = 0;
+            if (vmm_copy_to_user(task_pml4(t), f->rdx, &gc, sizeof(gc)) != 0)
+                return (uint64_t)-EFAULT;
+            return 0;
+        }
+
+        if (drm_req == DRM_IOCTL_MODE_GETCRTC){
+            struct drm_mode_crtc cr;
+            if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(cr), 1))
+                return (uint64_t)-EFAULT;
+            if (vmm_copy_from_user(task_pml4(t), f->rdx, &cr, sizeof(cr)) != 0)
+                return (uint64_t)-EFAULT;
+            struct kms_crtc kc;
+            int rc = kms_get_crtc(cr.crtc_id, &kc);
+            if (rc != 0) return (uint64_t)rc;
+            cr.crtc_id = kc.id;
+            cr.fb_id = kc.fb_id;
+            cr.x = kc.x; cr.y = kc.y;
+            cr.mode_valid = kc.enabled ? 1 : 0;
+            cr.vblank_count = kc.vblank_count;
+            memcpy(&cr.mode_info, &kc.mode, sizeof(struct drm_mode_modeinfo));
+            if (vmm_copy_to_user(task_pml4(t), f->rdx, &cr, sizeof(cr)) != 0)
+                return (uint64_t)-EFAULT;
+            return 0;
+        }
+
+        if (drm_req == DRM_IOCTL_MODE_SETCRTC){
+            struct drm_mode_crtc cr;
+            if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(cr), 1))
+                return (uint64_t)-EFAULT;
+            if (vmm_copy_from_user(task_pml4(t), f->rdx, &cr, sizeof(cr)) != 0)
+                return (uint64_t)-EFAULT;
+            struct kms_mode km;
+            memset(&km, 0, sizeof(km));
+            memcpy(&km, &cr.mode_info, sizeof(struct drm_mode_modeinfo));
+            km.hdisplay = cr.mode_info.hdisplay;
+            km.vdisplay = cr.mode_info.vdisplay;
+            km.vrefresh = cr.mode_info.vrefresh;
+            km.type = cr.mode_info.type;
+            int rc = kms_set_crtc(cr.crtc_id, cr.fb_id, cr.x, cr.y, &km);
+            return (uint64_t)rc;
+        }
+
+        if (drm_req == DRM_IOCTL_MODE_ADDFB){
+            struct drm_mode_addfb addfb;
+            if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(addfb), 1))
+                return (uint64_t)-EFAULT;
+            if (vmm_copy_from_user(task_pml4(t), f->rdx, &addfb, sizeof(addfb)) != 0)
+                return (uint64_t)-EFAULT;
+            uint32_t fb_id = 0;
+            int rc = kms_add_fb(addfb.handle, addfb.width, addfb.height,
+                                addfb.pitch, addfb.bpp, &fb_id);
+            if (rc != 0) return (uint64_t)rc;
+            addfb.fb_id = fb_id;
+            if (vmm_copy_to_user(task_pml4(t), f->rdx, &addfb, sizeof(addfb)) != 0)
+                return (uint64_t)-EFAULT;
+            return 0;
+        }
+
+        if (drm_req == DRM_IOCTL_MODE_PAGE_FLIP){
+            struct drm_mode_mode_cmd flip;
+            if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(flip), 1))
+                return (uint64_t)-EFAULT;
+            if (vmm_copy_from_user(task_pml4(t), f->rdx, &flip, sizeof(flip)) != 0)
+                return (uint64_t)-EFAULT;
+            int rc = kms_page_flip(flip.crtc_id, flip.fb_id, flip.flags);
+            return (uint64_t)rc;
+        }
+
+        if (drm_req == DRM_IOCTL_WAIT_VBLANK){
+            struct drm_wait_vblank wv;
+            if (!vmm_user_range_valid(t->cr3, f->rdx, sizeof(wv), 1))
+                return (uint64_t)-EFAULT;
+            if (vmm_copy_from_user(task_pml4(t), f->rdx, &wv, sizeof(wv)) != 0)
+                return (uint64_t)-EFAULT;
+            uint32_t crtc_id = wv.request.type & 0xFF ? 1 : 1; /* only CRTC 1 */
+            uint64_t target = 0;
+            if (wv.request.type & DRM_VBLANK_RELATIVE){
+                target = kms_vblank_count(crtc_id) + wv.request.sequence;
+            } else {
+                target = wv.request.sequence;
+            }
+            int rc = kms_wait_vblank(crtc_id, target);
+            if (rc != 0) return (uint64_t)rc;
+            wv.reply.type = 0;
+            wv.reply.sequence = kms_vblank_count(crtc_id);
+            if (vmm_copy_to_user(task_pml4(t), f->rdx, &wv, sizeof(wv)) != 0)
+                return (uint64_t)-EFAULT;
+            return 0;
+        }
     }
     int is_console = (file->ino->kind == INODE_CHRDEV) &&
                      ((file->ino->rdev >> 8) == 5);
@@ -2031,6 +2315,59 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
         return sys_sock_bind(f->rdi, f->rsi, f->rdx);
     case SYS_listen:
         return sys_sock_listen(f->rdi, f->rsi);
+    case SYS_getsockname:
+    case SYS_getpeername:
+    case SYS_socketpair:
+    case SYS_setsockopt:
+    case SYS_getsockopt:
+        return (uint64_t)-ENOSYS;
+    case SYS_prctl: {
+        /* (int option, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5) */
+        int option = (int)f->rdi;
+        /* stub: support PR_GET_NAME/PR_SET_NAME as no-op, others return 0 */
+        (void)option;
+        return 0;
+    }
+    case SYS_signalfd:
+    case SYS_signalfd4: {
+        /* (int fd, const sigset_t *mask, size_t sigsetsize) for signalfd;
+         * (int fd, const sigset_t *mask, size_t sigsetsize, int flags) for signalfd4 */
+        int flags = (f->rax == SYS_signalfd4) ? (int)f->rdx : 0;
+        uint64_t mask = 0;
+        if (f->rsi && t->cr3) {
+            if (!vmm_user_range_valid(t->cr3, f->rsi, 8, 0)) return (uint64_t)-EFAULT;
+            vmm_copy_from_user(task_pml4(t), f->rsi, &mask, 8);
+        }
+        int fd = signalfd_create(t, flags);
+        if (fd < 0) return (uint64_t)neg_errno(fd);
+        signalfd_set_mask(t, fd, mask);
+        return (uint64_t)fd;
+    }
+    case SYS_ppoll: {
+        /* (struct pollfd *fds, nfds_t nfds, const struct timespec *timeout_tsp, const sigset_t *sigmask) */
+        /* stub: defer to poll, ignore timeout/sigmask */
+        return sys_poll(t, f);
+    }
+    case SYS_timerfd_create: {
+        /* (int clockid, int flags) */
+        int clockid = (int)f->rdi;
+        int flags = (int)f->rsi;
+        int fd = timerfd_create_fd(t, clockid, flags);
+        return fd < 0 ? (uint64_t)neg_errno(fd) : (uint64_t)fd;
+    }
+    case SYS_timerfd_settime: {
+        /* (int fd, int flags, const struct itimerspec *new_value, struct itimerspec *old_value) */
+        int fd = (int)f->rdi;
+        int flags = (int)f->rsi;
+        int rc = timerfd_settime_fd(t, fd, flags, f->rdx, f->r10);
+        return rc < 0 ? (uint64_t)neg_errno(rc) : (uint64_t)rc;
+    }
+    case SYS_timerfd_gettime: {
+        /* (int fd, struct itimerspec *curr_value) */
+        int fd = (int)f->rdi;
+        int rc = timerfd_gettime_fd(t, fd, f->rsi);
+        return rc < 0 ? (uint64_t)neg_errno(rc) : (uint64_t)rc;
+    }
 
     default:
         serial_write("[syscall] unknown nr=");

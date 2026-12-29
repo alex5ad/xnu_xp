@@ -24,6 +24,9 @@ int vmm_copy_to_user(uint64_t *pml4, vaddr_t va, const void *src, size_t len){
 int vmm_copy_from_user(uint64_t *pml4, vaddr_t va, void *dst, size_t len){
     (void)pml4;(void)va;(void)dst;(void)len; return 0;
 }
+int vmm_user_range_valid(uint64_t cr3_phys, vaddr_t va, uint64_t len, int write){
+    (void)cr3_phys;(void)va;(void)len;(void)write; return 1;
+}
 paddr_t vmm_user_va_to_phys(uint64_t *pml4, vaddr_t va){
     (void)pml4;(void)va; return (paddr_t)va;
 }

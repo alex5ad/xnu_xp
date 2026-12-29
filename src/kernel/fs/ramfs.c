@@ -427,4 +427,8 @@ void ramfs_mount_register(void) {
     /* Writable package prefix: installs go to /opt/pkg... so Linux package
      * extraction can never overwrite core OS files (/init, /bin, /lib). */
     ramfs_mount_at("/opt", 8000);
+    /* POSIX shared memory: /dev/shm backed by ramfs.  Userspace creates
+     * files here (shm_open) and mmaps them for cross-process shared memory
+     * (shm_unlink == unlink).  No new syscalls required. */
+    ramfs_mount_at("/dev/shm", 12000);
 }

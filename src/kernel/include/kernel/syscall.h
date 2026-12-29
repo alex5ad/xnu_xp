@@ -84,6 +84,14 @@
 #define SYS_faccessat2    439
 #define SYS_statx         332
 
+#define SYS_prctl         157
+#define SYS_signalfd      365
+#define SYS_signalfd4     366
+#define SYS_ppoll         271
+#define SYS_timerfd_create 219
+#define SYS_timerfd_settime 220
+#define SYS_timerfd_gettime 221
+
 #define SYS_fchmod        91
 #define SYS_fchown        93
 #define SYS_utimensat     280
@@ -100,6 +108,11 @@
 #define SYS_recvfrom      45
 #define SYS_bind          49
 #define SYS_listen        50
+#define SYS_getsockname   51
+#define SYS_getpeername   52
+#define SYS_socketpair    53
+#define SYS_setsockopt    54
+#define SYS_getsockopt    55
 
 #define AT_FDCWD         (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100

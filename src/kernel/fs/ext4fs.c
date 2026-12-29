@@ -13,6 +13,7 @@ extern size_t strlen(const char *s);
 #define EINVAL 22
 #define ENOTDIR 20
 #define EROFS 30
+#define EISDIR 21
 
 struct ext4_mount {
     struct blkdev blk;
@@ -56,6 +57,23 @@ static int read_block(struct ext4_mount *m, uint64_t block, void *buf){
     uint64_t lba = m->part_lba + (block * (m->block_size/512));
     uint32_t count = m->block_size/512;
     if (m->blk.read(&m->blk, lba, count, buf) != 0) return -EIO;
+    return 0;
+}
+
+static int write_block(struct ext4_mount *m, uint64_t block, const void *buf){
+    if (m->block_size == 1024) {
+        struct ext2_bcache_entry *e = &g_ext2_bcache[block % EXT2_BCACHE_N];
+        if (e->valid && e->block == block) {
+            memcpy(e->data, buf, 1024);
+        }
+        uint64_t lba = m->part_lba + (block * 2);
+        if (m->blk.write(&m->blk, lba, 2, buf) != 0) return -EIO;
+        e->block = block; e->valid = 1;
+        return 0;
+    }
+    uint64_t lba = m->part_lba + (block * (m->block_size/512));
+    uint32_t count = m->block_size/512;
+    if (m->blk.write(&m->blk, lba, count, buf) != 0) return -EIO;
     return 0;
 }
 
@@ -221,7 +239,33 @@ static int ext4_vfs_read(struct file *f, void *buf, size_t len, size_t *out){
     unsigned char inode[256]; if(read_inode(m,h->ino,inode)!=0) return -EIO;
     int rc=ext4_read_file(m,inode,f->pos,buf,len,out); if(rc==0) f->pos += *out; return rc;
 }
-static int ext4_vfs_write(struct file *f,const void*buf,size_t len,size_t*out){ (void)f;(void)buf;(void)len;(void)out; return -EROFS; }
+static int ext4_vfs_write(struct file *f,const void*buf,size_t len,size_t*out){
+    struct ext4_handle *h=(struct ext4_handle*)f->ino->data; struct ext4_mount *m=(struct ext4_mount*)f->ino->mnt->data;
+    if(!h || ((h->mode & 0xF000) == 0x4000)) return -EISDIR;
+    unsigned char inode[256]; if(read_inode(m,h->ino,inode)!=0) return -EIO;
+    uint64_t fsize = rd32(inode+4) | ((uint64_t)rd32(inode+108) << 32);
+    if(f->pos >= fsize){ *out=0; return 0; }
+    if(len > fsize - f->pos) len = (size_t)(fsize - f->pos);
+    static unsigned char blk[65536];
+    static unsigned char scratch[65536];
+    static unsigned char scratch2[65536];
+    uint32_t bs = m->block_size;
+    if (bs > sizeof(blk)) return -EIO;
+    size_t done=0;
+    while(len>0){
+        uint32_t lblock = (uint32_t)(f->pos / bs);
+        uint32_t off = (uint32_t)(f->pos % bs);
+        uint64_t phys=0;
+        int rc = ext4_map_block(m, inode, lblock, &phys, scratch, scratch2);
+        if(rc!=0 || phys==0) break;
+        size_t n = bs - off; if(n>len) n=len;
+        if(read_block(m, phys, blk)!=0) return -EIO;
+        memcpy(blk+off, (const unsigned char*)buf+done, n);
+        if(write_block(m, phys, blk)!=0) return -EIO;
+        done+=n; f->pos+=n; len-=n;
+    }
+    *out=done; return 0;
+}
 static int ext4_vfs_readdir(struct inode *ino, vfs_dentry_cb cb, void *ctx){
     struct ext4_handle *h=(struct ext4_handle*)ino->data; struct ext4_mount *m=(struct ext4_mount*)ino->mnt->data;
     unsigned char inode[256]; if(read_inode(m,h->ino,inode)!=0) return -EIO;

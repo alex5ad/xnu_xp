@@ -102,9 +102,10 @@ void *realloc(void *p, unsigned long n);
 #define PROT_READ  0x1
 #define PROT_WRITE 0x2
 #define PROT_EXEC  0x4
+#define MAP_SHARED  0x01
 #define MAP_PRIVATE 0x02
+#define MAP_FIXED   0x10
 #define MAP_ANONYMOUS 0x20
-#define MAP_FIXED 0x10
 #define SIGUSR1 10
 #define SA_RESTORER 0x04000000ULL
 
@@ -118,9 +119,8 @@ long open(const char *path, int flags, ...);
 int close(int fd);
 long read(int fd, void *buf, unsigned long len);
 long lseek(int fd, long off, int whence);
-long fstat(int fd, void *buf);
-long access(const char *path, int mode);
-long pipe(int fds[2]);
+void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, unsigned long off);
+long munmap(void *addr, unsigned long len);
 
 struct pollfd {
     int fd;

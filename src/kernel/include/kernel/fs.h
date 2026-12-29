@@ -44,6 +44,8 @@ enum inode_kind {
     INODE_LINK = 5,
     INODE_EVENTFD = 6,
     INODE_EPOLL = 7,
+    INODE_SIGNALFD = 8,
+    INODE_TIMERFD = 9,
 };
 
 /* Linux x86_64 struct stat (144 bytes); kernel mirror for fstat/newfstatat. */
@@ -195,6 +197,13 @@ int epoll_ctl_fd(struct task *t, int epfd, int op, int fd, uint64_t event_uva);
 int epoll_wait_fd(struct task *t, int epfd, uint64_t events_uva, int maxevents, int timeout_ms);
 int eventpoll_poll(struct file *f, short events, short *rev);
 
+int signalfd_create(struct task *t, int flags);
+int signalfd_set_mask(struct task *t, int fd, uint64_t mask);
+int timerfd_create_fd(struct task *t, int clockid, int flags);
+int timerfd_settime_fd(struct task *t, int fd, int flags, uint64_t new_value_uva, uint64_t old_value_uva);
+int timerfd_gettime_fd(struct task *t, int fd, uint64_t curr_value_uva);
+void timerfd_tick_check(void);
+
 /* Backend mount registrars (called from vfs_init). */
 void initramfs_mount_init(void);
 void devfs_mount_init(void);
@@ -202,4 +211,6 @@ void procfs_mount_init(void);
 void ramfs_mount_register(void);
 void fatfs_mount_init(void);
 struct blkdev; int ext4_probe_and_mount(struct blkdev *blk, uint64_t part_lba);
+struct blkdev; int squashfs_probe_and_mount(struct blkdev *blk, uint64_t part_lba);
+int squashfs_detect(const void *data, size_t len);
 struct inode *devfs_console_inode(void); /* fresh refcounted console inode */

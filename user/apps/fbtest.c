@@ -19,6 +19,10 @@ struct fb_flip_user_k {
     unsigned long len;
     unsigned stride;
     unsigned tear;
+    unsigned dx;
+    unsigned dy;
+    unsigned dw;
+    unsigned dh;
 };
 
 /* FB_FLIP with the given tear value; then read the fb back from

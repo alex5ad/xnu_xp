@@ -35,7 +35,8 @@ static void delay_ticks(uint64_t ticks) {
     while (g_timer_ticks - start < ticks) __asm__ volatile("pause");
 }
 
-/* Entered from the trampoline in 64-bit mode with the kernel PML4 active. */
+/* Entered from the trampoline in 64-bit mode with the kernel PML4 active.
+ * rsp is already set to the AP's stack top by the trampoline. */
 void ap_entry_c(void) {
     uint32_t idx = __atomic_fetch_add(&ap_next_index, 1, __ATOMIC_SEQ_CST);
     if (idx >= MAX_CPUS) idx = MAX_CPUS - 1;
@@ -52,9 +53,13 @@ void ap_entry_c(void) {
     serial_write_dec64(id);
     serial_write("\n");
 
-    /* M1: APs are online and parked. Per-AP scheduler/local-timer participation
-     * is staged for the SMP scheduling follow-up. */
-    for (;;) __asm__ volatile("cli; hlt");
+    uint64_t stack_top;
+    __asm__ volatile("mov %%rsp, %0" : "=r"(stack_top));
+    sched_init_ap(stack_top);
+    for (;;) {
+        __asm__ volatile("sti; hlt");
+        sched_yield();
+    }
 }
 
 uint32_t smp_online_count(void) { return ap_online_count; }

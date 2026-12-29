@@ -131,6 +131,7 @@ struct task {
 };
 
 void sched_init(void);
+void sched_init_ap(uint64_t stack_top);
 struct task *task_create_kernel(const char *name, void (*entry)(void *), void *arg);
 struct task *task_create_user(const char *name, uint64_t entry, uint64_t user_stack,
                               uint64_t cr3);

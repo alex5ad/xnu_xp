@@ -740,7 +740,7 @@ void fatfs_mount_init(void) {
                 if ((e1 & 0x0FFFFFF8u) != 0x0FFFFFF8u) fsck_ok = 0;
             }
             serial_write(fsck_ok ? "[fat32] fsck: clean\n" : "[fat32] fsck: warning\n");
-            struct mount *m = vfs_register_mount("/fat", &fat_mount_ops, NULL, fm, 0 /* rw */);
+            struct mount *m = vfs_register_mount("/fat", &fat_mount_ops, NULL, fm, 1 /* rw */);
             if (!m) { kfree(fm); return; }
             serial_write("[fat32] mounted /fat (rw) part_lba=");
             serial_write_dec64(parts[i]);

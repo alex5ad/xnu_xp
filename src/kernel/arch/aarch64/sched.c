@@ -3,6 +3,7 @@
 #include <kernel/proc.h>
 #include <kernel/serial.h>
 #include <kernel/spinlock.h>
+#include <kernel/kms.h>
 
 extern void *memset(void *dst, int c, size_t n);
 extern void *kmalloc(unsigned long n);
@@ -143,6 +144,7 @@ volatile int g_need_resched = 0;
 
 void sched_on_timer_tick(void) {
     g_timer_ticks++;
+    kms_vblank_tick();
     g_need_resched = 1;
     uint64_t flags = spin_lock_irqsave(&sched_lock);
     for (int i = 0; i < MAX_TASKS; i++) {

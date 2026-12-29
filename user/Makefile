@@ -75,11 +75,12 @@ TRUE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o 
 FALSE_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/false.o
 FBINFO_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/fbinfo.o
 FBTEST_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/fbtest.o
+XFETCH_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/xfetch.o $(BUILD)/lib/jpeg.o $(BUILD)/logo_primary.o
 CCWRAP_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/cc.o
 CXXWRAP_OBJS := $(BUILD)/crt/crt0.o $(BUILD)/lib/syscall.o $(BUILD)/lib/libc_min.o $(BUILD)/apps/cxx.o
 
 .PHONY: all clean dirs
-all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf $(BUILD)/fbinfo.elf $(BUILD)/fbtest.elf $(BUILD)/cc.elf $(BUILD)/cxx.elf $(BUILD)/pkg.elf
+all: $(BUILD)/init.elf $(BUILD)/abi_test.elf $(BUILD)/hello.elf $(BUILD)/sh.elf $(BUILD)/echo.elf $(BUILD)/cat.elf $(BUILD)/ls.elf $(BUILD)/env.elf $(BUILD)/mkdir.elf $(BUILD)/rm.elf $(BUILD)/touch.elf $(BUILD)/pwd.elf $(BUILD)/uname.elf $(BUILD)/true.elf $(BUILD)/false.elf $(BUILD)/fbinfo.elf $(BUILD)/fbtest.elf $(BUILD)/xfetch.elf $(BUILD)/cc.elf $(BUILD)/cxx.elf $(BUILD)/pkg.elf
 
 dirs:
 	@mkdir -p $(BUILD)/crt $(BUILD)/lib $(BUILD)/apps
@@ -91,6 +92,12 @@ $(BUILD)/lib/syscall.o: lib/syscall.S | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/lib/libc_min.o: lib/libc_min.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/lib/gfx.o: lib/gfx.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/lib/drm.o: lib/drm.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/apps/init.o: apps/init.mm | dirs
@@ -143,6 +150,15 @@ $(BUILD)/apps/fbinfo.o: apps/fbinfo.c | dirs
 
 $(BUILD)/apps/fbtest.o: apps/fbtest.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/apps/xfetch.o: apps/xfetch.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/lib/jpeg.o: lib/jpeg.c | dirs
+	$(CLANG) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/logo_primary.o: ../assets/logos/logo_primary.jpeg | dirs
+	objcopy -I binary -O elf64-x86-64 -B i386:x86-64 $< $@
 
 $(BUILD)/apps/pkg.o: apps/pkg.c | dirs
 	$(CLANG) $(CFLAGS) -c $< -o $@
@@ -203,6 +219,9 @@ $(BUILD)/fbinfo.elf: $(FBINFO_OBJS) user.ld | dirs
 
 $(BUILD)/fbtest.elf: $(FBTEST_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(FBTEST_OBJS)
+
+$(BUILD)/xfetch.elf: $(XFETCH_OBJS) user.ld | dirs
+	$(LD) -nostdlib -static -T user.ld -o $@ $(XFETCH_OBJS)
 
 $(BUILD)/pkg.elf: $(PKG_OBJS) user.ld | dirs
 	$(LD) -nostdlib -static -T user.ld -o $@ $(PKG_OBJS)

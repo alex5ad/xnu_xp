@@ -5,6 +5,8 @@
 #include <kernel/spinlock.h>
 #include <kernel/vmm.h>
 #include <kernel/fs.h>
+#include <kernel/smp.h>
+#include <kernel/lapic.h>
 #include "../arch/x86_64/cpu.h"
 
 extern void context_switch(uint64_t *old_rsp, uint64_t new_rsp);
@@ -16,10 +18,20 @@ extern uint64_t syscall_kernel_rsp;
 extern void *memset(void *dst, int c, size_t n);
 
 static struct task tasks[MAX_TASKS];
-static struct task *current_task;
+static struct task *per_cpu_current[MAX_CPUS];
 static struct task *idle_task;
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static int next_id = 2; /* 1 reserved for init */
+
+static inline int smp_cpu_index(void) {
+    uint32_t apic = lapic_id();
+    for (int i = 0; i < MAX_CPUS; i++) {
+        if (g_cpus[i].apic_id == apic && g_cpus[i].online) return i;
+    }
+    return 0;
+}
+
+#define current_task (per_cpu_current[smp_cpu_index()])
 
 static inline void wrmsr_fs_base(uint64_t v) {
     uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
@@ -151,6 +163,23 @@ void sched_init(void) {
     serial_write("[sched] initialized (round-robin, 100Hz preempt)\n");
 }
 
+/* AP entry: initialize per-CPU scheduler state using the AP's own stack,
+ * then enter the scheduler loop. */
+void sched_init_ap(uint64_t stack_top) {
+    struct task *t = task_create_kernel("idle", idle_fn, NULL);
+    if (!t) {
+        for (;;) __asm__ volatile("cli; hlt");
+    }
+    t->kernel_stack_base = (uint64_t *)(stack_top - KSTACK_SIZE);
+    t->kernel_stack_top = stack_top;
+    t->rsp = stack_top;
+    t->irq_flags = 0x202;
+    t->state = TASK_RUNNING;
+    current_task = t;
+    cpu_set_rsp0(stack_top);
+    serial_write("[sched] AP initialized\n");
+}
+
 void sched_add(struct task *t) { (void)t; /* tasks are runnable at creation */ }
 void sched_start(void) { }
 
@@ -254,6 +283,7 @@ void sched_on_timer_tick(void) {
         }
     }
     spin_unlock_irqrestore(&sched_lock, flags);
+    timerfd_tick_check();
     /* No context_switch() from IRQ context: the ISR frame is not switch-owned yet. */
 }
 

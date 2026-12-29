@@ -24,6 +24,7 @@ exec "$QEMU" \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
   -drive if=none,id=disk,format=raw,file="$IMG" \
   -device virtio-blk-pci,disable-modern=on,drive=disk \
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-modern=on \
   -serial stdio \
   -display none \
   -no-reboot \

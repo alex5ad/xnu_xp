@@ -105,3 +105,10 @@ void *malloc(size_t n){
 void free(void *p){ (void)p; }
 void *calloc(size_t n,size_t sz){ size_t t=n*sz; void *p=malloc(t); if(p) memset(p,0,t); return p; }
 void *realloc(void *p,size_t n){ if(!p) return malloc(n); void *q=malloc(n); if(q) memcpy(q,p,n); return q; }
+
+long mmap(void *addr, unsigned long len, int prot, int flags, int fd, unsigned long off){
+    return syscall6(SYS_mmap, (long)addr, (long)len, (long)prot, (long)flags, (long)fd, (long)off);
+}
+long munmap(void *addr, unsigned long len){
+    return syscall2(SYS_munmap, (long)addr, (long)len);
+}

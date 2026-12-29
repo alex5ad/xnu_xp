@@ -215,3 +215,64 @@ $(BUILD)/cxx.elf: $(CXXWRAP_OBJS) user.ld | dirs
 
 clean:
 	rm -rf $(BUILD)
+
+# =====================================================================
+# ARM (aarch64) userspace — separate from x86_64; nothing shared modified.
+# Activated via: make -C user ARCH=aarch64  (or make user-arm from root)
+# =====================================================================
+ifeq ($(ARCH),aarch64)
+ARM_BUILD := ../build/user/arm
+ARM_CLANG := clang
+ARM_LD := ld.lld
+
+ARM_CFLAGS := --target=aarch64-unknown-none-elf -ffreestanding -fno-stack-protector \
+	-fno-pic -Wall -Wextra -O2 -g -Iinclude
+
+ARM_CXXFLAGS := $(ARM_CFLAGS) -std=c++17 -fno-exceptions -fno-rtti \
+	-fno-objc-arc -fobjc-runtime=gcc
+
+ARM_CRT0 := $(ARM_BUILD)/crt/crt0.o
+ARM_SYSCALL := $(ARM_BUILD)/lib/syscall.o
+ARM_LIBC := $(ARM_BUILD)/lib/libc_min.o
+
+ARM_APPS := init hello abi_test sh echo cat ls env mkdir rm touch pwd uname true false fbinfo fbtest pkg cc cxx
+
+ARM_OBJS := \
+	$(ARM_BUILD)/crt/crt0.o \
+	$(ARM_BUILD)/lib/syscall.o \
+	$(ARM_BUILD)/lib/libc_min.o
+
+.PHONY: user-arm arm-clean
+
+all: user-arm
+
+user-arm: $(foreach app,$(ARM_APPS),$(ARM_BUILD)/$(app).elf)
+
+$(ARM_BUILD)/crt/crt0.o: arch/aarch64/crt0.S | dirs-arm
+	$(ARM_CLANG) $(ARM_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/lib/syscall.o: arch/aarch64/syscall.S | dirs-arm
+	$(ARM_CLANG) $(ARM_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/lib/libc_min.o: lib/libc_min.c | dirs-arm
+	$(ARM_CLANG) $(ARM_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/apps/%.o: apps/%.c | dirs-arm
+	$(ARM_CLANG) $(ARM_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/apps/%.o: apps/%.mm | dirs-arm
+	$(ARM_CLANG) $(ARM_CXXFLAGS) -x objective-c++ -c $< -o $@
+
+define ARM_ELF_RULE
+$(ARM_BUILD)/$(1).elf: $(ARM_OBJS) $(ARM_BUILD)/apps/$(1).o user.ld | dirs-arm
+	$(ARM_LD) -nostdlib -static -T user.ld -o $$@ $$(ARM_OBJS) $(ARM_BUILD)/apps/$(1).o
+endef
+
+$(foreach app,$(ARM_APPS),$(eval $(call ARM_ELF_RULE,$(app))))
+
+dirs-arm:
+	@mkdir -p $(ARM_BUILD)/crt $(ARM_BUILD)/lib $(ARM_BUILD)/apps
+
+arm-clean:
+	rm -rf $(ARM_BUILD)
+endif

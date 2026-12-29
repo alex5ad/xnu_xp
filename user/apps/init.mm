@@ -152,10 +152,17 @@ static int file_exists(const char *path){ long fd=syscall3(SYS_open,(long)path,O
 
 extern "C" void __sig_restorer(void);
 __asm__(
+#if defined(__aarch64__)
+    ".global __sig_restorer\n"
+    "__sig_restorer:\n"
+    "    mov x8, #139\n"   /* SYS_rt_sigreturn */
+    "    svc #0\n"
+#else
     ".global __sig_restorer\n"
     "__sig_restorer:\n"
     "    mov $15, %rax\n" /* SYS_rt_sigreturn */
     "    syscall\n"
+#endif
 );
 
 static void install_handlers(){

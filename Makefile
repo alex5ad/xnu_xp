@@ -140,6 +140,9 @@ PKG_BIN := $(BUILD)/user/pkg.elf
 MUSL_CC ?=
 MUSL_TEST ?= $(BUILD)/user/musl_test.elf
 DARWIN_TEST := $(BUILD)/darwin_test.macho
+DYN_TEST := $(BUILD)/dyn_hello.elf
+SHM_TEST := $(BUILD)/shm_test.elf
+TOYBOX_BIN := $(BUILD)/toybox
 
 .DEFAULT_GOAL := all
 .PHONY: all clean dirs cert hooks kernel kernel-user user loader image image-user run
@@ -240,19 +243,28 @@ $(MUSL_TEST): user/apps/musl_test.c | dirs
 
 $(DARWIN_TEST): scripts/gen_macho_test.py | dirs
 	python3 $< $@
+
+$(DYN_TEST): /tmp/opencode/dyn_hello.c | dirs
+	$(MUSL_CC) -no-pie -o $@ $<
+
+$(TOYBOX_BIN): /tmp/opencode/toybox_src/toybox | dirs
+	cp $< $@
+
+$(SHM_TEST): /tmp/opencode/shm_test.c | dirs
+	$(MUSL_CC) -static -o $@ $<
 endif
 
-$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) $(DARWIN_TEST) | dirs
+$(INITRAMFS_BIN): $(BUILD)/user/init.elf $(ABI_TEST) $(HELLO_TEST) $(SHELL_BIN) $(ECHO_BIN) $(CAT_BIN) $(LS_BIN) $(ENV_BIN) $(MKDIR_BIN) $(RM_BIN) $(TOUCH_BIN) $(PWD_BIN) $(UNAME_BIN) $(TRUE_BIN) $(FALSE_BIN) $(FBINFO_BIN) $(FBTEST_BIN) $(CCWRAP_BIN) $(CXXWRAP_BIN) $(PKG_BIN) $(TOYBOX_BIN) $(SHM_TEST) user/data/hello.txt scripts/make_initramfs.py Makefile $(if $(MUSL_CC),$(MUSL_TEST)) $(DARWIN_TEST) | dirs
 	@if [ -n "$(MUSL_CC)" ] && [ -f "$(MUSL_TEST)" ]; then \
 		extra=""; \
 		if [ -f /lib/ld-musl-x86_64.so.1 ]; then extra="$$extra /lib/ld-musl-x86_64.so.1=/lib/ld-musl-x86_64.so.1"; fi; \
 		if [ -f /usr/lib/musl/lib/libc.so ]; then extra="$$extra /lib/libc.so=/usr/lib/musl/lib/libc.so"; fi; \
 		python3 scripts/make_initramfs.py $@ $$extra \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/musl_test=$(MUSL_TEST) /bin/darwin_test=$(DARWIN_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/musl_test=$(MUSL_TEST) /bin/dyn_hello=$(DYN_TEST) /bin/darwin_test=$(DARWIN_TEST) /bin/toybox=$(TOYBOX_BIN) /bin/shm_test=$(SHM_TEST) /etc/hello.txt=user/data/hello.txt; \
 	else \
 		rm -f "$(MUSL_TEST)"; \
 		python3 scripts/make_initramfs.py $@ \
-			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/darwin_test=$(DARWIN_TEST) /etc/hello.txt=user/data/hello.txt; \
+			/init=$(BUILD)/user/init.elf /bin/abi_test=$(ABI_TEST) /bin/hello=$(HELLO_TEST) /bin/sh=$(SHELL_BIN) /bin/echo=$(ECHO_BIN) /bin/cat=$(CAT_BIN) /bin/ls=$(LS_BIN) /bin/env=$(ENV_BIN) /bin/mkdir=$(MKDIR_BIN) /bin/rm=$(RM_BIN) /bin/touch=$(TOUCH_BIN) /bin/pwd=$(PWD_BIN) /bin/uname=$(UNAME_BIN) /bin/true=$(TRUE_BIN) /bin/false=$(FALSE_BIN) /bin/fbinfo=$(FBINFO_BIN) /bin/fbtest=$(FBTEST_BIN) /bin/cc=$(CCWRAP_BIN) /bin/c++=$(CXXWRAP_BIN) /bin/pkg=$(PKG_BIN) /bin/dyn_hello=$(DYN_TEST) /bin/darwin_test=$(DARWIN_TEST) /bin/toybox=$(TOYBOX_BIN) /bin/shm_test=$(SHM_TEST) /etc/hello.txt=user/data/hello.txt; \
 	fi
 
 $(BUILD)/initramfs.o: $(INITRAMFS_BIN) | dirs
@@ -265,8 +277,102 @@ image: all
 run: image
 	@./scripts/run_qemu.sh $(IMG)
 
-clean:
+clean: clean-arm
 	rm -rf $(BUILD)
+
+# =====================================================================
+# ARM (aarch64) port — separate from x86_64; nothing shared is modified.
+# =====================================================================
+ARM_CLANG ?= clang
+ARM_LD ?= ld.lld
+ARM_OBJCOPY ?= objcopy
+ARM_BUILD := build/arm
+ARM_KERNEL := $(ARM_BUILD)/kernel-aarch64.elf
+
+ARM_KERNEL_CFLAGS := -Wall -Wextra -Werror -std=c11 -O2 -g \
+	--target=aarch64-unknown-none-elf -ffreestanding -fno-stack-protector \
+	-fno-pic -fno-omit-frame-pointer \
+	-Isrc/kernel/include -Isrc/kernel/arch/aarch64/include \
+	-Isrc/kernel/net -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip_port \
+	-DKERNEL -DNO_SYS=0 -Wno-pragma-pack
+
+ARM_KERNEL_SRCS := \
+	src/kernel/arch/aarch64/entry.S \
+	src/kernel/arch/aarch64/context.S \
+	src/kernel/arch/aarch64/irq.S \
+	src/kernel/arch/aarch64/gic.c \
+	src/kernel/arch/aarch64/mmu.c \
+	src/kernel/arch/aarch64/serial.c \
+	src/kernel/arch/aarch64/smp.c \
+	src/kernel/arch/aarch64/syscall_entry.S \
+	src/kernel/arch/aarch64/syscall_dispatch.c \
+	src/kernel/arch/aarch64/timer.c \
+	src/kernel/exec/elf.c \
+	src/kernel/exec/macho.c \
+	src/kernel/exec/initramfs.c \
+	src/kernel/fs/vfs.c \
+	src/kernel/fs/initramfs_fs.c \
+	src/kernel/fs/procfs.c \
+	src/kernel/fs/ramfs.c \
+	src/kernel/fs/pipe.c \
+	src/kernel/fs/eventpoll.c \
+	src/kernel/lib/string.c \
+	src/kernel/arch/aarch64/kmain.c \
+	src/kernel/arch/aarch64/sched.c \
+	src/kernel/arch/aarch64/stubs.c
+
+ARM_KERNEL_OBJS := $(patsubst src/%,$(ARM_BUILD)/obj/%.o,$(ARM_KERNEL_SRCS))
+
+.PHONY: kernel-arm image-arm run-arm user-arm clean-arm dirs-arm
+
+dirs-arm:
+	@mkdir -p $(ARM_BUILD)/obj/boot $(ARM_BUILD)/obj/kernel/arch/aarch64 \
+		$(ARM_BUILD)/obj/kernel/exec $(ARM_BUILD)/obj/kernel/mm \
+		$(ARM_BUILD)/obj/kernel/lib $(ARM_BUILD)/obj/kernel/proc \
+		$(ARM_BUILD)/obj/kernel/fs $(ARM_BUILD)/obj/kernel/drivers \
+		$(ARM_BUILD)/obj/kernel/net $(ARM_BUILD)/obj/kernel/net/lwip_port \
+		$(ARM_BUILD)/obj/kernel/net/lwip/core \
+		$(ARM_BUILD)/obj/kernel/net/lwip/core/ipv4 \
+		$(ARM_BUILD)/obj/kernel/net/lwip/api \
+		$(ARM_BUILD)/obj/kernel/net/lwip/netif
+
+$(ARM_BUILD)/obj/kernel/arch/aarch64/%.S.o: src/kernel/arch/aarch64/%.S | dirs-arm
+	$(ARM_CLANG) $(ARM_KERNEL_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/obj/kernel/arch/aarch64/%.c.o: src/kernel/arch/aarch64/%.c | dirs-arm
+	$(ARM_CLANG) $(ARM_KERNEL_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/obj/kernel/exec/%.c.o: src/kernel/exec/%.c | dirs-arm
+	$(ARM_CLANG) $(ARM_KERNEL_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/obj/kernel/fs/%.c.o: src/kernel/fs/%.c | dirs-arm
+	$(ARM_CLANG) $(ARM_KERNEL_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/obj/kernel/lib/%.c.o: src/kernel/lib/%.c | dirs-arm
+	$(ARM_CLANG) $(ARM_KERNEL_CFLAGS) -c $< -o $@
+
+$(ARM_BUILD)/obj/kernel/%.c.o: src/kernel/%.c | dirs-arm
+	$(ARM_CLANG) $(ARM_KERNEL_CFLAGS) -c $< -o $@
+
+kernel-arm: $(ARM_KERNEL)
+
+$(ARM_KERNEL): cert $(ARM_KERNEL_OBJS) src/kernel/arch/aarch64/linker.ld | dirs-arm
+	$(ARM_LD) -nostdlib -static -T src/kernel/arch/aarch64/linker.ld -o $@ $(ARM_KERNEL_OBJS)
+	@printf 'ARM KERNEL %s\n' '$@'
+
+image-arm: kernel-arm user-arm
+	@./scripts/make_image.sh $(ARM_BUILD)/BOOTAA64.EFI $(ARM_KERNEL) $(ARM_BUILD)/os-arm.img 2>/dev/null || \
+		(cp $(ARM_KERNEL) $(ARM_BUILD)/kernel-arm.elf && printf 'ARM IMAGE %s\n' '$(ARM_BUILD)/kernel-arm.elf')
+
+run-arm: image-arm
+	@qemu-system-aarch64 -machine virt -cpu cortex-a57 -machine virtualization=true -smp 4 \
+		-kernel $(ARM_KERNEL) -nographic 2>&1 | head -40
+
+user-arm:
+	$(MAKE) -C user ARCH=aarch64
+
+clean-arm:
+	rm -rf $(ARM_BUILD)
 
 print-%:
 	@echo '$($*)'

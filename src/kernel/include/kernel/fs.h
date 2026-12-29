@@ -21,6 +21,7 @@ struct file;
 struct mount;
 
 /* Linux open() flags (values mirror the x86_64 ABI). */
+#ifndef O_RDONLY
 #define O_RDONLY   00000000
 #define O_WRONLY   00000001
 #define O_RDWR     00000002
@@ -33,6 +34,7 @@ struct mount;
 #define O_DIRECTORY 00200000
 #define O_CLOEXEC  02000000
 #define O_NOFOLLOW 00400000
+#endif
 
 enum inode_kind {
     INODE_FILE = 1,

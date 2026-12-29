@@ -18,6 +18,25 @@ extern void *memcpy(void *dst, const void *src, size_t n);
 extern size_t strlen(const char *s);
 extern volatile uint64_t g_timer_ticks;
 
+/* Socket syscalls (M4, lwIP backend) */
+uint64_t sys_sock_socket(uint64_t domain, uint64_t type,
+                                uint64_t protocol);
+uint64_t sys_sock_connect(uint64_t sockfd, uint64_t addr,
+                                 uint64_t addrlen);
+uint64_t sys_sock_bind(uint64_t sockfd, uint64_t addr,
+                              uint64_t addrlen);
+uint64_t sys_sock_listen(uint64_t sockfd, uint64_t backlog);
+uint64_t sys_sock_accept(uint64_t sockfd, uint64_t addr,
+                                uint64_t addrlen);
+uint64_t sys_sock_sendto(uint64_t sockfd, uint64_t buf, uint64_t len,
+                                uint64_t flags, uint64_t dest,
+                                uint64_t destlen);
+uint64_t sys_sock_recvfrom(uint64_t sockfd, uint64_t buf,
+                                  uint64_t len, uint64_t flags, uint64_t src,
+                                  uint64_t srcaddrlen);
+uint64_t sys_sock_close(uint64_t fd);
+uint64_t sys_sock_ioctl(uint64_t fd, uint64_t request, uint64_t arg);
+
 #define EPERM   1
 #define ENOENT  2
 #define EBADF   9
@@ -1999,13 +2018,19 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
     case SYS_llistxattr:
         return (uint64_t)-ENOSYS;
     case SYS_socket:
+        return sys_sock_socket(f->rdi, f->rsi, f->rdx);
     case SYS_connect:
+        return sys_sock_connect(f->rdi, f->rsi, f->rdx);
     case SYS_accept:
+        return sys_sock_accept(f->rdi, f->rsi, f->rdx);
     case SYS_sendto:
+        return sys_sock_sendto(f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     case SYS_recvfrom:
+        return sys_sock_recvfrom(f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     case SYS_bind:
+        return sys_sock_bind(f->rdi, f->rsi, f->rdx);
     case SYS_listen:
-        return (uint64_t)-ENOSYS; /* networking not implemented */
+        return sys_sock_listen(f->rdi, f->rsi);
 
     default:
         serial_write("[syscall] unknown nr=");

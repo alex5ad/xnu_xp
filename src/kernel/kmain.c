@@ -16,6 +16,7 @@
 #include <kernel/fs.h>
 
 void cpu_init(void);
+int net_init(void);
 void idt_init(void);
 void pic_init(void);
 void smp_init(uint64_t kernel_phys, uint64_t kernel_virt, uint64_t kernel_pml4_phys);
@@ -201,6 +202,9 @@ void kmain(struct bootinfo *bi) {
     rwlock_rdlock(&test_rwlock); rwlock_rdunlock(&test_rwlock);
     rwlock_wrlock(&test_rwlock); rwlock_wrunlock(&test_rwlock);
     serial_write("[test] mutex/rwlock paths ok\n");
+
+    /* Network stack (M4): virtio-net + lwIP TCP/IP. */
+    net_init();
 
     start_user_init(); /* no-op unless an embedded /init image was linked in */
     sched_yield();     /* run the queued /init task before the idle halt */

@@ -17,7 +17,8 @@ CFLAGS_COMMON := -Wall -Wextra -Werror -std=c11 -O2 -g \
 
 KERNEL_CFLAGS := $(CFLAGS_COMMON) -target x86_64-unknown-none-elf \
 	-Isrc/kernel/include -Isrc/kernel/arch/x86_64/include \
-	-DKERNEL
+	-Isrc/kernel/net -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip_port \
+	-DKERNEL -DNO_SYS=0 -Wno-pragma-pack
 
 LOADER_CFLAGS := -Wall -Wextra -Werror -std=c11 -O2 -g \
 	-target x86_64-unknown-windows -ffreestanding -fshort-wchar -mno-red-zone \
@@ -54,6 +55,36 @@ KERNEL_SRCS := \
 	src/kernel/fs/fatfs.c \
 	src/kernel/fs/ext4fs.c \
 	src/kernel/drivers/fbcon.c \
+	src/kernel/net/netif_virtio_net.c \
+	src/kernel/net/socket.c \
+	src/kernel/net/lwip_port/sys_arch.c \
+	src/kernel/net/lwip/core/def.c \
+	src/kernel/net/lwip/core/inet_chksum.c \
+	src/kernel/net/lwip/core/init.c \
+	src/kernel/net/lwip/core/ip.c \
+	src/kernel/net/lwip/core/mem.c \
+	src/kernel/net/lwip/core/memp.c \
+	src/kernel/net/lwip/core/netif.c \
+	src/kernel/net/lwip/core/pbuf.c \
+	src/kernel/net/lwip/core/sys.c \
+	src/kernel/net/lwip/core/timeouts.c \
+	src/kernel/net/lwip/core/tcp.c \
+	src/kernel/net/lwip/core/tcp_in.c \
+	src/kernel/net/lwip/core/tcp_out.c \
+	src/kernel/net/lwip/core/udp.c \
+	src/kernel/net/lwip/core/ipv4/ip4.c \
+	src/kernel/net/lwip/core/ipv4/ip4_addr.c \
+	src/kernel/net/lwip/core/ipv4/icmp.c \
+	src/kernel/net/lwip/core/ipv4/etharp.c \
+	src/kernel/net/lwip/api/api_lib.c \
+	src/kernel/net/lwip/api/api_msg.c \
+	src/kernel/net/lwip/api/err.c \
+	src/kernel/net/lwip/api/if_api.c \
+	src/kernel/net/lwip/api/netbuf.c \
+	src/kernel/net/lwip/api/netifapi.c \
+	src/kernel/net/lwip/api/sockets.c \
+	src/kernel/net/lwip/api/tcpip.c \
+	src/kernel/net/lwip/netif/ethernet.c \
 	src/kernel/mm/pmm.c \
 	src/kernel/mm/vmm.c \
 	src/kernel/mm/heap.c \
@@ -122,7 +153,7 @@ hooks:
 	@./scripts/setup-git-hooks.sh
 
 dirs:
-	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc $(BUILD)/obj/kernel/fs $(BUILD)/obj/kernel/drivers
+	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc $(BUILD)/obj/kernel/fs $(BUILD)/obj/kernel/drivers $(BUILD)/obj/kernel/net $(BUILD)/obj/kernel/net/lwip_port $(BUILD)/obj/kernel/net/lwip/core $(BUILD)/obj/kernel/net/lwip/core/ipv4 $(BUILD)/obj/kernel/net/lwip/api $(BUILD)/obj/kernel/net/lwip/netif
 
 $(BUILD)/obj/kernel/arch/x86_64/%.S.o: src/kernel/arch/x86_64/%.S | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
@@ -140,6 +171,26 @@ $(BUILD)/obj/kernel/proc/%.c.o: src/kernel/proc/%.c | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/kernel/drivers/%.c.o: src/kernel/drivers/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+LWIP_CFLAGS := $(KERNEL_CFLAGS) -Wno-unused-value -Wno-int-to-pointer-cast -Wno-pragma-pack
+
+$(BUILD)/obj/kernel/net/lwip/%.c.o: src/kernel/net/lwip/%.c | dirs
+	$(CLANG) $(LWIP_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/net/lwip/core/%.c.o: src/kernel/net/lwip/core/%.c | dirs
+	$(CLANG) $(LWIP_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/net/lwip/core/ipv4/%.c.o: src/kernel/net/lwip/core/ipv4/%.c | dirs
+	$(CLANG) $(LWIP_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/net/lwip/api/%.c.o: src/kernel/net/lwip/api/%.c | dirs
+	$(CLANG) $(LWIP_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/net/lwip/netif/%.c.o: src/kernel/net/lwip/netif/%.c | dirs
+	$(CLANG) $(LWIP_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/net/%.c.o: src/kernel/net/%.c | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/kernel/%.c.o: src/kernel/%.c | dirs

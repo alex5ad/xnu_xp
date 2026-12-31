@@ -1,6 +1,6 @@
 # xnu_xp
 
-A small x86_64 operating-system project targeting a **Linux userspace ABI subset** (v1), built from scratch in freestanding C/assembly with a UEFI boot path.
+A small x86_64 operating-system project targeting a **Linux userspace ABI subset** (v1), built from scratch in freestanding C/assembly with a UEFI boot path. (arm compat experimental)
 
 The kernel and bootloader are original project code. The local `xnu/` tree is used as a **reference/audit source only** (behavior/edge-case study), not as a portable base and not as copied implementation code. See `xnu/APPLE_LICENSE` (APSL 2.0) and the project policy in `docs/x86_64-linux-compat-os-spec.md`.
 

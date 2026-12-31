@@ -73,7 +73,8 @@ struct signal_state {
 enum vma_kind {
     VMA_ANON = 0,
     VMA_STACK = 1,
-    VMA_IMAGE = 2
+    VMA_IMAGE = 2,
+    VMA_SHARED = 3   /* MAP_SHARED file mapping; frames owned by the inode */
 };
 
 struct user_vma {

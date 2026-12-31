@@ -162,6 +162,10 @@ paddr_t vmm_virt_to_phys(void *virt) {
     return (paddr_t)((uint64_t)virt - hhdm);
 }
 
+void *vmm_phys_to_virt(paddr_t pa) {
+    return (void *)(hhdm + pa);
+}
+
 int vmm_user_range_valid(uint64_t cr3_phys, uint64_t va, uint64_t len, int write) {
     if (len == 0) return 1;
     if (va > UINT64_MAX - len) return 0;
@@ -220,6 +224,11 @@ static int clone_table_level(uint64_t *src, uint64_t *dst, int level) {
         if (!(e & PTE_PRESENT)) continue;
         if (level == 1) {
             paddr_t old_pa = e & PTE_ADDR_MASK;
+            if (e & PTE_EXTERNAL) {
+                /* Shared/external frame (shm/IPC grant): fork shares it. */
+                dst[i] = e;
+                continue;
+            }
             paddr_t new_pa = pmm_alloc_page();
             if (!new_pa) return -1;
             uint8_t *s = (uint8_t *)(hhdm + old_pa);
@@ -264,7 +273,9 @@ static void destroy_table_level(uint64_t *table, int level) {
         uint64_t e = table[i];
         if (!(e & PTE_PRESENT)) continue;
         if (level == 1) {
-            pmm_free_page(e & PTE_ADDR_MASK);
+            /* Externally-owned frames (shm/IPC grants) survive address-space
+             * teardown; their owner frees them explicitly. */
+            if (!(e & PTE_EXTERNAL)) pmm_free_page(e & PTE_ADDR_MASK);
             continue;
         }
         if (e & PTE_PS) continue; /* never free a huge backing page here */
@@ -291,10 +302,18 @@ int vmm_map_user_page(uint64_t *pml4, vaddr_t va, uint64_t flags) {
     return 0;
 }
 
+int vmm_map_external_user_page(uint64_t *pml4, vaddr_t va, paddr_t pa,
+                               uint64_t flags) {
+    if (!pa) return -1;
+    vmm_map_page(pml4, va, pa,
+                 flags | PTE_USER | PTE_PRESENT | PTE_EXTERNAL);
+    return 0;
+}
+
 int vmm_unmap_user_page(uint64_t *pml4, vaddr_t va) {
     uint64_t *pte = user_pt_entry(pml4, va);
     if (!pte) return -1;
-    pmm_free_page(*pte & PTE_ADDR_MASK);
+    if (!(*pte & PTE_EXTERNAL)) pmm_free_page(*pte & PTE_ADDR_MASK);
     *pte = 0;
     __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
     return 0;
@@ -306,7 +325,9 @@ int vmm_protect_user_range(uint64_t *pml4, vaddr_t va, uint64_t len, uint64_t fl
     for (uint64_t addr = va & PAGE_MASK; addr < end; addr += PAGE_SIZE) {
         uint64_t *pte = user_pt_entry(pml4, addr);
         if (!pte) return -1;
-        *pte = (*pte & PTE_ADDR_MASK) | flags | PTE_PRESENT | PTE_USER;
+        /* Preserve software ownership bits (9..11, incl. PTE_EXTERNAL). */
+        uint64_t sw = *pte & (7ULL << 9);
+        *pte = (*pte & PTE_ADDR_MASK) | sw | flags | PTE_PRESENT | PTE_USER;
         __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
     }
     return 0;

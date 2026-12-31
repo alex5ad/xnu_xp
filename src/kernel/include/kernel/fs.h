@@ -101,6 +101,11 @@ struct inode_ops {
     int (*ioctl)(struct file *f, uint64_t cmd, uint64_t arg); /* -errno or 0 */
     void (*release)(struct file *f);     /* last close of this file */
     void (*destroy)(struct inode *ino);  /* refs dropped to zero */
+    /* Map file range [off, off+len) into task t at page-aligned addr.
+     * Backing frames are owned by the filesystem (map with
+     * vmm_map_external_user_page). 0 or -errno. Optional. */
+    int (*mmap)(struct file *f, struct task *t, uint64_t addr,
+                uint64_t len, uint64_t off, int prot);
 };
 
 struct inode {
@@ -209,6 +214,7 @@ void initramfs_mount_init(void);
 void devfs_mount_init(void);
 void procfs_mount_init(void);
 void ramfs_mount_register(void);
+void shmfs_mount_register(void); /* /dev/shm page-backed shared memory */
 void fatfs_mount_init(void);
 struct blkdev; int ext4_probe_and_mount(struct blkdev *blk, uint64_t part_lba);
 struct blkdev; int squashfs_probe_and_mount(struct blkdev *blk, uint64_t part_lba);

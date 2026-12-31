@@ -593,6 +593,7 @@ void vfs_init(void) {
     devfs_mount_init();
     procfs_mount_init();
     ramfs_mount_register();
+    shmfs_mount_register(); /* /dev/shm: page-backed POSIX shared memory */
     fatfs_mount_init(); /* virtio-blk + GPT/superfloppy FAT32 at /fat */
     serial_write("[vfs] mounts:");
     for (int i = 0; i < n_mounts; i++) {

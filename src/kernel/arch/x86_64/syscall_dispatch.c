@@ -157,6 +157,7 @@ uint64_t sys_sock_ioctl(uint64_t fd, uint64_t request, uint64_t arg);
 #define EACCES  13
 #define EEXIST  17
 #define EXDEV   18
+#define ENODEV  19
 #define ENOTDIR 20
 #define EISDIR  21
 #define EMFILE  24
@@ -1208,10 +1209,18 @@ static uint64_t do_mmap(struct task *t, uint64_t addr, uint64_t len,
     int file_backed = !(flags & MAP_ANONYMOUS);
 
     struct file *file = NULL;
+    int shared_file = 0;
     if (file_backed) {
-        if (flags & MAP_SHARED) return (uint64_t)-22; /* EINVAL: shared file mmap not yet supported */
         file = fd_get(t, fd);
         if (!file || !file->ino) return (uint64_t)-EBADF;
+        if (flags & MAP_SHARED) {
+            /* Shared file mappings require an fs-level mmap op that owns
+             * the backing frames (shmfs /dev/shm, future IPC grants). */
+            if (!file->ino->ops || !file->ino->ops->mmap)
+                return (uint64_t)-ENODEV;
+            if (off & (PAGE_SIZE - 1)) return (uint64_t)-EINVAL;
+            shared_file = 1;
+        }
     }
 
     uint64_t base;
@@ -1226,6 +1235,20 @@ static uint64_t do_mmap(struct task *t, uint64_t addr, uint64_t len,
         next_mmap_va = base + map_len;
     }
     if ((flags & MAP_FIXED) == 0 && range_used(t, base, map_len)) return (uint64_t)-ENOMEM;
+
+    if (shared_file) {
+        /* Filesystem owns the backing frames and inserts external PTEs. */
+        int rc = file->ino->ops->mmap(file, t, base, map_len, off, prot);
+        if (rc != 0) return neg_errno(rc);
+        if (task_add_vma(t, base, map_len, (uint64_t)prot, VMA_SHARED) != 0)
+            return (uint64_t)-ENOMEM;
+        serial_write("[mm] mmap "); serial_write_hex64(base);
+        serial_write(" len="); serial_write_hex64(map_len);
+        serial_write(" shared-file ino=");
+        serial_write_hex64(file->ino->ino);
+        serial_write("\n");
+        return base;
+    }
 
     uint64_t pte_flags = 0;
     if ((prot & PROT_WRITE) || file_backed) pte_flags |= PTE_WRITE; /* writable during file load */
@@ -1896,6 +1919,10 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
             return 0;
         }
         return (uint64_t)-EINVAL;
+    case SYS_fork:
+        /* musl fork() uses the native fork number (57); full address-space
+         * copy (external/shared frames are shared, not copied). */
+        return (uint64_t)task_clone_user(f, NULL);
     case SYS_vfork:
         /* Implement vfork as fork (no shared addr space). Good enough for compat. */
         return (uint64_t)task_clone_user(f, NULL);

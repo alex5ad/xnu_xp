@@ -86,6 +86,9 @@ int task_clone_user(struct user_context *f, struct task **child_out) {
     child->brk_start = parent->brk_start;
     child->brk = parent->brk;
     child->brk_limit = parent->brk_limit;
+    /* Fork inherits the parent's TLS (musl accesses errno/thread state via
+     * %fs).  The thread-clone path overrides this with CLONE_SETTLS. */
+    child->fs_base = parent->fs_base;
     child->sig = parent->sig;
     child->sig.pending = 0;
 

@@ -245,8 +245,13 @@ void sched_block_current(int wait_pid) {
 }
 
 static void exit_current(int code) {
-    uint64_t flags = spin_lock_irqsave(&sched_lock);
     struct task *prev = current_task;
+    /* Release IPC handles/page-grant mappings before taking sched_lock:
+     * cleanup may wake IPC peers (which needs sched_lock) and unmap
+     * grant pages.  It is a no-op for tasks that never used IPC. */
+    if (prev) ipc_task_exit(prev);
+    uint64_t flags = spin_lock_irqsave(&sched_lock);
+    prev = current_task;
     if (!prev) { spin_unlock_irqrestore(&sched_lock, flags); return; }
     fdtab_close_all(prev); /* M3: closing wakes pipes, releases files */
     prev->exit_code = code;

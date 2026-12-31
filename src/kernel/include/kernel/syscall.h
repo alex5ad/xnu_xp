@@ -148,4 +148,16 @@
 #define SYS_fb_vblank_wait 442
 #define SYS_fb_vblank_count 443
 
+/* Hybrid IPC substrate (extension; see kernel/ipc.h).  Phase 2 scaffold:
+ * capability handles, message endpoints, and shared page grants. */
+#define SYS_ipc_endpoint_create 444
+#define SYS_ipc_handle_close    445
+#define SYS_ipc_send            446
+#define SYS_ipc_recv            447
+#define SYS_ipc_grant_create    448
+#define SYS_ipc_grant_map       449
+#define SYS_ipc_grant_map_token 450
+#define SYS_ipc_grant_revoke    451
+#define SYS_ipc_grant_info      452
+
 void syscall_init(void);

@@ -9,6 +9,7 @@
 #include <kernel/initramfs.h>
 #include <kernel/spinlock.h>
 #include <kernel/fs.h>
+#include <kernel/ipc.h>
 #include <kernel/pmm.h>
 #include <kernel/serial.h>
 #include <kernel/kms.h>
@@ -1343,8 +1344,106 @@ static uint64_t sys_munmap(struct task *t, uint64_t addr, uint64_t len) {
     for (uint64_t va = addr; va < end; va += PAGE_SIZE)
         if (vmm_unmap_user_page(pml4, va) != 0) return (uint64_t)-EINVAL;
 
+    /* Release page-grant leases for any grant pages in this range.  The
+     * PTEs are already cleared above; external frames were not freed. */
+    ipc_grant_note_unmap(t, addr, len);
     vmas_trim_range(t, addr, end);
     return 0;
+}
+
+/* ---- Hybrid IPC syscalls (extension 444-452; see kernel/ipc.h) ---- */
+
+static uint64_t sys_ipc_endpoint_create(struct task *t) {
+    int rc = ipc_endpoint_create(t);
+    return rc < 0 ? neg_errno(rc) : (uint64_t)(uint32_t)rc;
+}
+
+static uint64_t sys_ipc_handle_close(struct task *t, uint64_t handle) {
+    int rc = ipc_handle_close(t, handle);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_ipc_send(struct task *t, struct user_context *f) {
+    struct ipc_msg msg;
+    if (!vmm_user_range_valid(t->cr3, f->rsi, sizeof(msg), 0))
+        return (uint64_t)-EFAULT;
+    if (vmm_copy_from_user(task_pml4(t), f->rsi, &msg, sizeof(msg)) != 0)
+        return (uint64_t)-EFAULT;
+    int rc = ipc_send(t, f->rdi, &msg, (uint32_t)f->rdx);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_ipc_recv(struct task *t, struct user_context *f) {
+    struct ipc_msg msg;
+    int rc = ipc_recv(t, f->rdi, &msg, (uint32_t)f->rdx);
+    if (rc < 0) return neg_errno(rc);
+    if (!vmm_user_range_valid(t->cr3, f->rsi, sizeof(msg), 1))
+        return (uint64_t)-EFAULT;
+    if (vmm_copy_to_user(task_pml4(t), f->rsi, &msg, sizeof(msg)) != 0)
+        return (uint64_t)-EFAULT;
+    return 0;
+}
+
+static uint64_t sys_ipc_grant_create(struct task *t, struct user_context *f) {
+    int rc = ipc_grant_create(t, f->rdi, (uint32_t)f->rsi);
+    return rc < 0 ? neg_errno(rc) : (uint64_t)(uint32_t)rc;
+}
+
+static uint64_t sys_ipc_grant_info(struct task *t, struct user_context *f) {
+    struct ipc_grant_info info;
+    int rc = ipc_grant_info(t, f->rdi, &info);
+    if (rc < 0) return neg_errno(rc);
+    if (!vmm_user_range_valid(t->cr3, f->rsi, sizeof(info), 1))
+        return (uint64_t)-EFAULT;
+    if (vmm_copy_to_user(task_pml4(t), f->rsi, &info, sizeof(info)) != 0)
+        return (uint64_t)-EFAULT;
+    return 0;
+}
+
+static uint64_t sys_ipc_grant_revoke(struct task *t, struct user_context *f) {
+    int rc = ipc_grant_revoke(t, f->rdi);
+    return rc < 0 ? neg_errno(rc) : 0;
+}
+
+static uint64_t sys_ipc_grant_map_common(struct task *t,
+                                         struct user_context *f,
+                                         int by_token) {
+    uint64_t key = f->rdi;
+    uint64_t addr = f->rsi;
+    uint64_t len = f->rdx;
+    int prot = (int)f->r10;
+    if (!t->cr3 || !len) return (uint64_t)-EINVAL;
+    if (prot & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) return (uint64_t)-EINVAL;
+    if ((prot & PROT_WRITE) && (prot & PROT_EXEC)) return (uint64_t)-EPERM;
+    uint64_t map_len = align_up(len, PAGE_SIZE);
+
+    uint64_t base = align_up(addr ? addr : next_mmap_va, PAGE_SIZE);
+    if (base < USER_MMAP_BASE) base = USER_MMAP_BASE;
+    while (range_used(t, base, map_len)) base += PAGE_SIZE;
+    if (base >= 0x0000800000000000ULL || base + map_len < base ||
+        base + map_len >= 0x0000800000000000ULL)
+        return (uint64_t)-ENOMEM;
+
+    int rc = by_token ? ipc_grant_map_token(t, key, base, map_len,
+                                            (uint32_t)prot)
+                      : ipc_grant_map_handle(t, key, base, map_len,
+                                             (uint32_t)prot);
+    if (rc != 0) return neg_errno(rc);
+    if (task_add_vma(t, base, map_len, (uint64_t)prot, VMA_SHARED) != 0) {
+        uint64_t *pml4 = task_pml4(t);
+        for (uint64_t va = base; va < base + map_len; va += PAGE_SIZE)
+            vmm_unmap_user_page(pml4, va);
+        ipc_grant_note_unmap(t, base, map_len);
+        return (uint64_t)-ENOMEM;
+    }
+    next_mmap_va = base + map_len;
+    serial_write("[ipc] grant mmap ");
+    serial_write_hex64(base);
+    serial_write(" len=");
+    serial_write_hex64(map_len);
+    if (by_token) serial_write(" token");
+    serial_write("\n");
+    return base;
 }
 
 static uint64_t sys_mprotect(struct task *t, uint64_t addr, uint64_t len,
@@ -1540,6 +1639,11 @@ static uint64_t sys_execve(struct task *t, struct user_context *f) {
         serial_write(" base="); serial_write_hex64(dyn_base);
         serial_write(" entry="); serial_write_hex64(dyn_entry); serial_write("\n");
     }
+
+    /* The load succeeded: drop page-grant mapping leases tied to the old
+     * address space before it is destroyed below.  Capability handles
+     * intentionally survive exec. */
+    ipc_task_before_exec(t);
 
     uint64_t old_cr3 = t->cr3;
     uint64_t new_cr3 = vmm_virt_to_phys(new_pml4);
@@ -2022,6 +2126,24 @@ static uint64_t syscall_dispatch_inner(struct user_context *f) {
         /* Observable vblank/frame count (backed by g_timer_ticks). */
         return g_timer_ticks;
     }
+    case SYS_ipc_endpoint_create:
+        return t->cr3 ? sys_ipc_endpoint_create(t) : (uint64_t)-ENOSYS;
+    case SYS_ipc_handle_close:
+        return t->cr3 ? sys_ipc_handle_close(t, f->rdi) : (uint64_t)-ENOSYS;
+    case SYS_ipc_send:
+        return t->cr3 ? sys_ipc_send(t, f) : (uint64_t)-ENOSYS;
+    case SYS_ipc_recv:
+        return t->cr3 ? sys_ipc_recv(t, f) : (uint64_t)-ENOSYS;
+    case SYS_ipc_grant_create:
+        return t->cr3 ? sys_ipc_grant_create(t, f) : (uint64_t)-ENOSYS;
+    case SYS_ipc_grant_map:
+        return t->cr3 ? sys_ipc_grant_map_common(t, f, 0) : (uint64_t)-ENOSYS;
+    case SYS_ipc_grant_map_token:
+        return t->cr3 ? sys_ipc_grant_map_common(t, f, 1) : (uint64_t)-ENOSYS;
+    case SYS_ipc_grant_revoke:
+        return t->cr3 ? sys_ipc_grant_revoke(t, f) : (uint64_t)-ENOSYS;
+    case SYS_ipc_grant_info:
+        return t->cr3 ? sys_ipc_grant_info(t, f) : (uint64_t)-ENOSYS;
     case SYS_openat:
         return t->cr3 ? sys_open_common(t, (int)(int32_t)f->rdi, f->rsi,
                                         f->rdx, f->r10)

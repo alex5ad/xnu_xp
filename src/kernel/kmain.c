@@ -15,6 +15,7 @@
 #include <kernel/initramfs.h>
 #include <kernel/fs.h>
 #include <kernel/kms.h>
+#include <kernel/ipc.h>
 
 void cpu_init(void);
 int net_init(void);
@@ -90,6 +91,7 @@ void kmain(struct bootinfo *bi) {
     pmm_init(bi);
     vmm_init(bi);
     heap_init();
+    ipc_init(); /* hybrid phase 2: endpoints, handles, page grants */
     vfs_init(); /* M3: mount initramfs/, devfs/dev, procfs/proc, ramfs/tmp */
 
     /* Framebuffer (GOP) */

@@ -103,6 +103,10 @@ int task_clone_user(struct user_context *f, struct task **child_out) {
         }
     }
 
+    /* Inherit IPC capability handles and take counted leases on the
+     * parent's page-grant mappings (the cloned mm shares external frames). */
+    ipc_task_after_fork(child, parent);
+
     /* The child resumes in the syscall epilogue with the parent's full user
      * register state, except RAX=0 as Linux fork() requires. */
     struct user_context cf = *f;
@@ -205,6 +209,10 @@ int task_clone_thread(struct user_context *f, uint64_t flags, uint64_t child_sta
         while(p[n] && n+1<sizeof(child->exe_path)){child->exe_path[n]=p[n]; n++;}
         child->exe_path[n]=0;
     }
+
+    /* Inherit IPC handles; page-grant mappings become shared-mm aliases
+     * of the parent's records (no new grant lease). */
+    ipc_task_after_thread_clone(child, parent);
 
     if ((flags & CLONE_PARENT_SETTID) && ptid) {
         int tid = child->id;

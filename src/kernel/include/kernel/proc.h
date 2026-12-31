@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/types.h>
 #include <kernel/fs.h>
+#include <kernel/ipc.h>
 
 #define MAX_TASKS 64
 #define KSTACK_SIZE 16384
@@ -122,6 +123,12 @@ struct task {
     struct file **fdtab;       /* MAX_FD slots; shared by CLONE_FILES threads */
     uint32_t *fdtab_refs;      /* shared refcount; NULL => sole owner */
     char cwd[VFS_PATH_MAX];
+
+    /* Hybrid IPC state (see kernel/ipc.h): capability handles and live
+     * page-grant mappings.  Handles are inherited by fork/thread-clone and
+     * released by ipc_task_exit(); mapping records are dropped on exec. */
+    struct ipc_handle ipc_handles[IPC_MAX_HANDLES];
+    struct ipc_map_record *ipc_maps;
 
     /* Thread/clone compat. */
     uint32_t *mm_refs;         /* shared refcount for CLONE_VM; NULL => sole owner */

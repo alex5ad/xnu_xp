@@ -97,6 +97,7 @@ KERNEL_SRCS := \
 	src/kernel/proc/process.c \
 	src/kernel/proc/signal.c \
 	src/kernel/proc/sync.c \
+	src/kernel/ipc/ipc.c \
 	src/kernel/lib/string.c \
 	src/kernel/lib/decompress.c \
 	src/kernel/kmain.c
@@ -148,6 +149,7 @@ MUSL_TEST ?= $(BUILD)/user/musl_test.elf
 DARWIN_TEST := $(BUILD)/darwin_test.macho
 DYN_TEST := $(BUILD)/dyn_hello.elf
 SHM_TEST := $(BUILD)/shm_test.elf
+IPC_TEST := $(BUILD)/ipc_test.elf
 TOYBOX_BIN := $(BUILD)/toybox
 
 .DEFAULT_GOAL := all
@@ -162,7 +164,7 @@ hooks:
 	@./scripts/setup-git-hooks.sh
 
 dirs:
-	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc $(BUILD)/obj/kernel/fs $(BUILD)/obj/kernel/drivers $(BUILD)/obj/kernel/net $(BUILD)/obj/kernel/net/lwip_port $(BUILD)/obj/kernel/net/lwip/core $(BUILD)/obj/kernel/net/lwip/core/ipv4 $(BUILD)/obj/kernel/net/lwip/api $(BUILD)/obj/kernel/net/lwip/netif
+	@mkdir -p $(BUILD)/obj/boot $(BUILD)/obj/kernel/arch/x86_64 $(BUILD)/obj/kernel/exec $(BUILD)/obj/kernel/mm $(BUILD)/obj/kernel/lib $(BUILD)/obj/kernel/proc $(BUILD)/obj/kernel/ipc $(BUILD)/obj/kernel/fs $(BUILD)/obj/kernel/drivers $(BUILD)/obj/kernel/net $(BUILD)/obj/kernel/net/lwip_port $(BUILD)/obj/kernel/net/lwip/core $(BUILD)/obj/kernel/net/lwip/core/ipv4 $(BUILD)/obj/kernel/net/lwip/api $(BUILD)/obj/kernel/net/lwip/netif
 
 $(BUILD)/obj/kernel/arch/x86_64/%.S.o: src/kernel/arch/x86_64/%.S | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
@@ -171,6 +173,9 @@ $(BUILD)/obj/kernel/arch/x86_64/%.c.o: src/kernel/arch/x86_64/%.c | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/kernel/mm/%.c.o: src/kernel/mm/%.c | dirs
+	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/kernel/ipc/%.c.o: src/kernel/ipc/%.c | dirs
 	$(CLANG) $(KERNEL_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/kernel/lib/%.c.o: src/kernel/lib/%.c | dirs
@@ -256,8 +261,8 @@ $(DARWIN_TEST): scripts/gen_macho_test.py | dirs
 
 ifneq ($(MUSL_CC),)
 # musl-built extra test binaries.  Sources are in user/apps (in-repo).
-MUSL_EXTRA_DEPS  := $(MUSL_TEST) $(DYN_TEST) $(SHM_TEST)
-MUSL_EXTRA_SPECS := /bin/musl_test=$(MUSL_TEST) /bin/dyn_hello=$(DYN_TEST) /bin/shm_test=$(SHM_TEST)
+MUSL_EXTRA_DEPS  := $(MUSL_TEST) $(DYN_TEST) $(SHM_TEST) $(IPC_TEST)
+MUSL_EXTRA_SPECS := /bin/musl_test=$(MUSL_TEST) /bin/dyn_hello=$(DYN_TEST) /bin/shm_test=$(SHM_TEST) /bin/ipc_test=$(IPC_TEST)
 
 $(MUSL_TEST): user/apps/musl_test.c | dirs
 	$(MUSL_CC) -static -no-pie -o $@ $<
@@ -267,6 +272,9 @@ $(DYN_TEST): user/apps/dyn_hello.c | dirs
 	$(MUSL_CC) -no-pie -o $@ $<
 
 $(SHM_TEST): user/apps/shm_test.c | dirs
+	$(MUSL_CC) -static -o $@ $<
+
+$(IPC_TEST): user/apps/ipc_test.c | dirs
 	$(MUSL_CC) -static -o $@ $<
 else
 MUSL_EXTRA_DEPS  :=
